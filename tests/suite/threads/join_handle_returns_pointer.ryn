@@ -1,0 +1,18 @@
+// test: run
+// out: 123
+
+use std::sync::JoinHandle
+
+fun worker(arg: *u8) -> *u8 {
+    v := arg as u64
+    return (v + 23) as *u8
+}
+
+fun main() {
+    entry: extern "C" fun(*u8) -> *u8 = worker
+    h := JoinHandle::spawn(entry, 100 as *u8)
+    when h.is_started() {
+        res := h.join()
+        echo res as u64
+    }
+}

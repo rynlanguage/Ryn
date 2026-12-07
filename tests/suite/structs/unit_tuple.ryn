@@ -1,0 +1,18 @@
+// test: run
+// out: ok
+
+fun do_nothing() -> () {
+    return ()
+}
+
+fun check_unit() -> Result<(), String> {
+    return Result::Ok(())
+}
+
+fun main() {
+    u := do_nothing()
+    r := check_unit()
+    when r.is_ok() {
+        echo "ok"
+    }
+}

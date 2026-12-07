@@ -1,0 +1,12 @@
+// test: run
+// out: sum=7 len=3
+
+fun main() {
+    a := 3
+    b := 4
+    mut v := Vec<i32>()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    echo "sum={a + b} len={v.len()}"
+}

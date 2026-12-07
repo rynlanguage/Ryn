@@ -13669,9 +13669,6 @@ extend Gen {
         when arguments.len() < parameters.len() / 2 {
             return self.fail("a foreign call with this number of arguments")
         }
-        when arguments.len() > parameters.len() / 2 && self.windows {
-            return self.fail("a variadic C call on Windows")
-        }
         outer_copies := self.ffi_copies.clone()
         self.ffi_copies = Vec()
         // A `ryn_` shim belongs to the runtime; one the native compiler does not provide would not resolve when it runs.
@@ -13944,6 +13941,7 @@ extend Gen {
             when self.is_sse(types[index]) {
                 asm.load(8, false, x64::Reg::RAX, x64::Reg::RBP, offset)
                 asm.movq_to_xmm(self.word(types[index]) == "F64", index, x64::Reg::RAX)
+                asm.mov_rr(windows_argument_register(index), x64::Reg::RAX)
             } else {
                 asm.load(8, false, windows_argument_register(index), x64::Reg::RBP, offset)
             }
@@ -17814,7 +17812,7 @@ fun profile_c_text(text: String) -> String {
 
 // POSIX functions that have no counterpart in the Windows runtime yet: processes by `fork`, pipes, `poll`, threads and sockets.
 fun windows_unavailable(name: String) -> bool {
-    return name == "pipe" || name == "fork" || name == "execvp" || name == "waitpid" || name == "fcntl" || name == "dup2" || name == "kill" || name == "poll" || name == "pthread_create" || name == "pthread_join" || name == "pthread_detach" || name == "opendir" || name == "readdir" || name == "closedir" || name == "socket" || name == "bind" || name == "listen" || name == "accept" || name == "connect" || name == "setsockopt" || name == "send" || name == "recv" || name == "getaddrinfo" || name == "freeaddrinfo" || name == "inet_pton" || name == "inet_ntop" || name == "htons" || name == "sigaction" || name == "sigaltstack"
+    return name == "pipe" || name == "fork" || name == "execvp" || name == "waitpid" || name == "fcntl" || name == "dup2" || name == "kill" || name == "poll" || name == "pthread_create" || name == "pthread_join" || name == "pthread_detach" || name == "opendir" || name == "readdir" || name == "closedir" || name == "htons" || name == "sigaction" || name == "sigaltstack"
 }
 
 // The register of the argument at `index` in the Windows convention.
@@ -17874,8 +17872,15 @@ fun windows_system_number(name: String) -> u64 {
 
 // The import that a C function is called through in a Windows program.
 fun windows_import_name(name: String) -> String {
-    when name == "GetAsyncKeyState" {
-        return String("user32!GetAsyncKeyState")
+    when name == "GetAsyncKeyState" || name == "wsprintfA" || name == "wsprintfW" {
+        mut u := String("user32!")
+        u.append(name)
+        return u
+    }
+    when name == "WSAStartup" || name == "WSACleanup" || name == "socket" || name == "connect" || name == "bind" || name == "listen" || name == "accept" || name == "send" || name == "recv" || name == "closesocket" || name == "setsockopt" || name == "getaddrinfo" || name == "freeaddrinfo" || name == "inet_ntop" || name == "inet_pton" {
+        mut ws := String("ws2_32!")
+        ws.append(name)
+        return ws
     }
     first := name.byte_at(0) as u64
     when first >= 65 && first <= 90 {
@@ -17891,7 +17896,7 @@ fun windows_import_name(name: String) -> String {
         text.append("_time64")
     } else when name == "setenv" {
         text.append("_putenv_s")
-    } else when name == "getcwd" || name == "chdir" || name == "rmdir" || name == "unlink" || name == "getpid" || name == "strdup" || name == "isatty" || name == "dup" || name == "dup2" || name == "fileno" {
+    } else when name == "getcwd" || name == "chdir" || name == "rmdir" || name == "unlink" || name == "getpid" || name == "strdup" || name == "isatty" || name == "dup" || name == "dup2" || name == "fileno" || name == "snprintf" {
         text.append("_")
         text.append(name)
     } else {

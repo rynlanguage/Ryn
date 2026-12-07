@@ -1777,7 +1777,10 @@ extend Tree {
         rebound := self.collect_lets(function.body.clone(), Map<String, bool>())
         mut parameter: u64 = 0
         while parameter < function.param_names.len() {
-            ty := self.types[function.param_types[parameter]]
+            mut ty := self.types[function.param_types[parameter]]
+            when ty.kind == TypeKind::REF {
+                ty = self.types[ty.first]
+            }
             name := function.param_names[parameter]
             parameter += 1
             when ty.kind != TypeKind::PARAM || rebound.contains_key(name.clone()) {

@@ -1,0 +1,32 @@
+// test: run
+// out: 30
+// out: 40
+// out: 3
+// out: 35
+// out: 40
+// out: 5
+
+struct Vec2 {
+    x: i32,
+    y: i32,
+}
+
+struct Vec3 {
+    x: i32,
+    y: i32,
+    z: i32,
+}
+
+fun main() {
+    mut v := Vec3 { x: 1, y: 2, z: 3 }
+    other := Vec2 { x: 30, y: 40 }
+    v.xy = other
+    echo v.x
+    echo v.y
+    echo v.z
+    delta := Vec2 { x: 5, y: 2 }
+    v.xz += delta
+    echo v.x
+    echo v.y
+    echo v.z
+}

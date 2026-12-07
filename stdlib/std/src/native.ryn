@@ -2713,3 +2713,190 @@ pub fun __char_string(value: char) -> String {
     text.push(value)
     return text
 }
+
+pub fun __rt_system_join_spawn(routine: *u8, argument: *u8) -> *u8 {
+    __io_stdout_direct()
+    record := malloc(24)
+    when (record as u64) == 0 {
+        return 0 as *u8
+    }
+    set_word64(record, 0, 0)
+    set_word64(record, 8, 0)
+    set_word64(record, 16, 0)
+    when pthread_create(record, 0 as *u8, routine, argument) != 0 {
+        free(record)
+        return 0 as *u8
+    }
+    return record
+}
+
+pub fun __rt_system_join_wait(record: *u8) -> *u8 {
+    when (record as u64) == 0 {
+        return 0 as *u8
+    }
+    when word64_of(record, 8) != 0 {
+        return 0 as *u8
+    }
+    set_word64(record, 8, 1)
+    slot := ((record as u64) + 16) as *u8
+    when pthread_join(word64_of(record, 0) as u64, slot) != 0 {
+        return 0 as *u8
+    }
+    return word64_of(record, 16) as u64 as *u8
+}
+
+pub fun __rt_system_join_drop(record: *u8) {
+    when (record as u64) == 0 {
+        return
+    }
+    when word64_of(record, 8) == 0 {
+        pthread_detach(word64_of(record, 0) as u64)
+    }
+    free(record)
+}
+
+extern "C" fun pthread_rwlock_init(lock: *u8, attributes: *u8) -> i32;
+extern "C" fun pthread_rwlock_destroy(lock: *u8) -> i32;
+extern "C" fun pthread_rwlock_rdlock(lock: *u8) -> i32;
+extern "C" fun pthread_rwlock_wrlock(lock: *u8) -> i32;
+extern "C" fun pthread_rwlock_tryrdlock(lock: *u8) -> i32;
+extern "C" fun pthread_rwlock_trywrlock(lock: *u8) -> i32;
+extern "C" fun pthread_rwlock_unlock(lock: *u8) -> i32;
+extern "C" fun pthread_cond_init(condition: *u8, attributes: *u8) -> i32;
+extern "C" fun pthread_cond_destroy(condition: *u8) -> i32;
+extern "C" fun pthread_cond_wait(condition: *u8, mutex: *u8) -> i32;
+extern "C" fun pthread_cond_signal(condition: *u8) -> i32;
+extern "C" fun pthread_cond_broadcast(condition: *u8) -> i32;
+extern "C" fun pthread_barrier_init(barrier: *u8, attributes: *u8, count: u32) -> i32;
+extern "C" fun pthread_barrier_destroy(barrier: *u8) -> i32;
+extern "C" fun pthread_barrier_wait(barrier: *u8) -> i32;
+extern "C" fun pthread_once(once: *u8, routine: *u8) -> i32;
+extern "C" fun pthread_key_create(key: *u8, destructor: *u8) -> i32;
+extern "C" fun pthread_key_delete(key: u32) -> i32;
+extern "C" fun pthread_setspecific(key: u32, value: *u8) -> i32;
+extern "C" fun pthread_getspecific(key: u32) -> *u8;
+
+fun sync_zeroed(size: u64) -> *u8 {
+    p := malloc(size)
+    when (p as u64) == 0 {
+        return p
+    }
+    mut i: u64 = 0
+    while i < size {
+        set_word64(p, i, 0)
+        i += 8
+    }
+    return p
+}
+
+pub fun __rt_system_rw_lock_new() -> *u8 {
+    handle := sync_zeroed(256)
+    when (handle as u64) == 0 { return handle }
+    when pthread_rwlock_init(handle, 0 as *u8) != 0 {
+        free(handle)
+        return 0 as *u8
+    }
+    return handle
+}
+pub fun __rt_system_rw_lock_read(handle: *u8) -> bool {
+    return (handle as u64) != 0 && pthread_rwlock_rdlock(handle) == 0
+}
+pub fun __rt_system_rw_lock_try_read(handle: *u8) -> bool {
+    return (handle as u64) != 0 && pthread_rwlock_tryrdlock(handle) == 0
+}
+pub fun __rt_system_rw_lock_write(handle: *u8) -> bool {
+    return (handle as u64) != 0 && pthread_rwlock_wrlock(handle) == 0
+}
+pub fun __rt_system_rw_lock_try_write(handle: *u8) -> bool {
+    return (handle as u64) != 0 && pthread_rwlock_trywrlock(handle) == 0
+}
+pub fun __rt_system_rw_lock_unlock_read(handle: *u8) {
+    when (handle as u64) != 0 { pthread_rwlock_unlock(handle) }
+}
+pub fun __rt_system_rw_lock_unlock_write(handle: *u8) {
+    when (handle as u64) != 0 { pthread_rwlock_unlock(handle) }
+}
+pub fun __rt_system_rw_lock_drop(handle: *u8) {
+    when (handle as u64) != 0 {
+        pthread_rwlock_destroy(handle)
+        free(handle)
+    }
+}
+
+pub fun __rt_system_condvar_new() -> *u8 {
+    handle := sync_zeroed(128)
+    when (handle as u64) == 0 { return handle }
+    when pthread_cond_init(handle, 0 as *u8) != 0 {
+        free(handle)
+        return 0 as *u8
+    }
+    return handle
+}
+pub fun __rt_system_condvar_wait(handle: *u8, mutex: *u8) -> bool {
+    return (handle as u64) != 0 && (mutex as u64) != 0 && pthread_cond_wait(handle, mutex) == 0
+}
+pub fun __rt_system_condvar_signal(handle: *u8) {
+    when (handle as u64) != 0 { pthread_cond_signal(handle) }
+}
+pub fun __rt_system_condvar_broadcast(handle: *u8) {
+    when (handle as u64) != 0 { pthread_cond_broadcast(handle) }
+}
+pub fun __rt_system_condvar_drop(handle: *u8) {
+    when (handle as u64) != 0 {
+        pthread_cond_destroy(handle)
+        free(handle)
+    }
+}
+
+pub fun __rt_system_barrier_new(count: u32) -> *u8 {
+    when count == (0 as u32) { return 0 as *u8 }
+    handle := sync_zeroed(64)
+    when (handle as u64) == 0 { return handle }
+    when pthread_barrier_init(handle, 0 as *u8, count) != 0 {
+        free(handle)
+        return 0 as *u8
+    }
+    return handle
+}
+pub fun __rt_system_barrier_wait(handle: *u8) -> bool {
+    return (handle as u64) != 0 && pthread_barrier_wait(handle) == -1
+}
+pub fun __rt_system_barrier_drop(handle: *u8) {
+    when (handle as u64) != 0 {
+        pthread_barrier_destroy(handle)
+        free(handle)
+    }
+}
+
+pub fun __rt_system_once_new() -> *u8 {
+    return sync_zeroed(16)
+}
+pub fun __rt_system_once_call(handle: *u8, routine: *u8) -> bool {
+    return (handle as u64) != 0 && pthread_once(handle, routine) == 0
+}
+pub fun __rt_system_once_drop(handle: *u8) {
+    when (handle as u64) != 0 { free(handle) }
+}
+
+pub fun __rt_system_local_new() -> *u8 {
+    key := sync_zeroed(8)
+    when (key as u64) == 0 { return key }
+    when pthread_key_create(key, 0 as *u8) != 0 {
+        free(key)
+        return 0 as *u8
+    }
+    return key
+}
+pub fun __rt_system_local_set(key: *u8, value: *u8) -> bool {
+    return (key as u64) != 0 && pthread_setspecific(*(key as *u32), value) == 0
+}
+pub fun __rt_system_local_get(key: *u8) -> *u8 {
+    when (key as u64) == 0 { return 0 as *u8 }
+    return pthread_getspecific(*(key as *u32))
+}
+pub fun __rt_system_local_drop(key: *u8) {
+    when (key as u64) != 0 {
+        pthread_key_delete(*(key as *u32))
+        free(key)
+    }
+}

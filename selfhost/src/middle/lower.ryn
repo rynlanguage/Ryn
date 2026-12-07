@@ -104,6 +104,7 @@ pub struct StructInfo {
 }
 
 // A storage location a value can be read from or written to: a slot run and its type.
+#[derive(Clone)]
 pub struct Place {
     slot: u64,
     ty: String,
@@ -1345,6 +1346,14 @@ fun private_function_error(name: String, start: u64, end: u64) -> String {
     message.append(name)
     message.append("` is private to its module")
     return diagnostic("R0425", start, end, message, String(""))
+}
+
+// `R0425` for a structure that its module does not make public, used from another module.
+fun private_structure_error(name: String, start: u64, end: u64) -> String {
+    mut message := String("structure `")
+    message.append(name)
+    message.append("` is private to its module")
+    return diagnostic("R0425", start, end, message, String("mark the structure `pub` to use it outside its module"))
 }
 
 // `R0208` for a `main` that takes parameters or returns a type other than `i32`, at the function's span.
@@ -4560,6 +4569,23 @@ extend Lowering {
         return Result::Ok(Option::Some(self.field_tree_step(value, name, span)?))
     }
 
+    fun is_private_imported_struct(self, name: String) -> bool {
+        mut at: u64 = 0
+        while at < self.structs.len() {
+            s := self.structs[at]
+            when !s.public && s.module_path != self.module {
+                mut qualified := s.module_path.clone()
+                qualified.append("::")
+                qualified.append(s.name.clone())
+                when qualified == name || s.name == name {
+                    return true
+                }
+            }
+            at += 1
+        }
+        return false
+    }
+
     // `Struct { name: value, ... }`: the fields in the order written, each with its index. As the bootstrap
     // does, each written field is checked in turn (`R0225` unknown, `R0228` repeated, `R0205` wrong type), and
     // then the first field left out is reported (`R0229`).
@@ -4577,7 +4603,7 @@ extend Lowering {
         when !expected.is_empty() && expected != ty {
             return Result::Err(unsupported("structure where another type is expected"))
         }
-        when self.structs[id].name.starts_with("$") && !self.structs[id].name.starts_with("$RynStruct#") {
+        when self.structs[id].name.starts_with("$") && !self.structs[id].name.starts_with("$RynStruct#") && self.structs[id].name != "$RynTuple#Unit" {
             return Result::Err(unsupported("tuple literal"))
         }
         mut initialized: Vec<bool> = Vec()
@@ -4590,14 +4616,30 @@ extend Lowering {
         tokens.push(String("StructValue"))
         tokens.push(num(id))
         tokens.push(num(fields.len()))
+        mut has_rest := false
+        mut rest_text := String()
+        mut written_count: u64 = 0
         mut position: u64 = 0
         while position < fields.len() {
             init := self.program.inits[fields[position]]
+            when init.name == "$rest" {
+                when has_rest {
+                    return Result::Err(unsupported("multiple `..base` spread expressions in structure literal"))
+                }
+                base := self.expression(init.value, ty.clone())?
+                rest_text = base.text
+                has_rest = true
+                position += 1
+                continue
+            }
             field_found := self.field_index(id, init.name.clone())
             when field_found.is_err() {
                 return Result::Err(self.unknown_struct_field(id, init.name, init.span.start, init.span.end))
             }
             field := field_found.unwrap()
+            when self.structs[id].field_public[field] == 0 && self.structs[id].module_path != self.module {
+                return Result::Err(private_field_error(self.structs[id].name.clone(), init.name.clone(), init.span.start, init.span.end))
+            }
             when initialized[field] {
                 mut repeated := String("field `")
                 repeated.append(init.name.clone())
@@ -4628,15 +4670,44 @@ extend Lowering {
             initialized.set(field, true)
             tokens.push(num(field))
             tokens.push(value.text)
+            written_count += 1
             position += 1
         }
         mut missing: u64 = 0
         while missing < initialized.len() {
             when !initialized[missing] {
+                when has_rest {
+                    when self.structs[id].field_public[missing] == 0 && self.structs[id].module_path != self.module {
+                        return Result::Err(private_field_error(self.structs[id].name.clone(), self.structs[id].field_names[missing].clone(), span.start, span.end))
+                    }
+                    field_ty := self.structs[id].field_types[missing].clone()
+                    when self.move_only_value(field_ty.clone(), 0) {
+                        return Result::Err(unsupported("`..base` spread of move-only field"))
+                    }
+                    mut ft: Vec<String> = Vec()
+                    ft.push(String("Field"))
+                    ft.push(rest_text.clone())
+                    ft.push(num(id))
+                    ft.push(num(missing))
+                    ft.push(field_ty.clone())
+                    ft.push(num(span.start))
+                    ft.push(num(span.end))
+                    mut field_expr := join(ft)
+                    when field_ty == "OwnedString" {
+                        field_expr = join(words5(String("Call"), String("String"), String("Clone"), String("1"), join(words2(field_expr, String("OwnedString")))))
+                    }
+                    tokens.push(num(missing))
+                    tokens.push(field_expr)
+                    written_count += 1
+                    initialized.set(missing, true)
+                    missing += 1
+                    continue
+                }
                 return Result::Err(missing_field_error(self.structs[id].field_names[missing].clone(), name, span.start, span.end))
             }
             missing += 1
         }
+        tokens.set(2, num(written_count))
         return Result::Ok(Lowered { text: join(tokens), ty: ty })
     }
 
@@ -4849,6 +4920,65 @@ extend Lowering {
             // The field's name follows its dot, which follows the text written so far.
             name_start := span.start + target_len + 1
             target_len += 1 + names[position].len()
+            when position + 1 == names.len() && struct_id_of(place.ty.clone()).is_some() {
+                sid := struct_id_of(place.ty.clone()).unwrap()
+                when self.field_index(sid, names[position].clone()).is_err() {
+                    sw_fields := self.swizzle_fields(sid, names[position].clone())
+                    sw_target := self.swizzle_target(sid, sw_fields.clone(), self.swizzle_is_color(names[position].clone()))
+                    when sw_target.is_some() {
+                        // Reject repeated components like `v.xx = ...`
+                        mut dup := false
+                        mut i: u64 = 0
+                        while i < sw_fields.len() {
+                            mut j := i + 1
+                            while j < sw_fields.len() {
+                                when sw_fields[i] == sw_fields[j] {
+                                    dup = true
+                                }
+                                j += 1
+                            }
+                            i += 1
+                        }
+                        when dup {
+                            return Result::Err(unsupported("duplicate component in writable swizzle"))
+                        }
+                        rhs_ty := struct_word(sw_target.unwrap())
+                        rhs := self.expression(value, rhs_ty.clone())?
+                        when rhs.ty != rhs_ty {
+                            return Result::Err(unsupported("swizzle assignment type mismatch"))
+                        }
+                        tmp_slot := self.next_slot
+                        self.next_slot += self.slot_count(rhs_ty.clone())
+                        self.statements.push(join(words6(String("Let"), num(tmp_slot), rhs_ty.clone(), rhs.text, num(span.start), num(span.end))))
+                        mut has_op := op.is_some()
+                        mut op_name := String("")
+                        when has_op {
+                            op_name = op.unwrap()
+                        }
+                        mut k: u64 = 0
+                        while k < sw_fields.len() {
+                            comp_place := self.field_step_at(place.clone(), sw_fields[k].clone(), name_start, name_start + names[position].len())?
+                            mut ft: Vec<String> = Vec()
+                            ft.push(String("Field"))
+                            ft.push(join(words5(String("Local"), num(tmp_slot), rhs_ty.clone(), num(span.start), num(span.end))))
+                            ft.push(num(sw_target.unwrap()))
+                            ft.push(num(k))
+                            ft.push(comp_place.ty.clone())
+                            ft.push(num(span.start))
+                            ft.push(num(span.end))
+                            rhs_comp := join(ft)
+                            when !has_op {
+                                self.statements.push(join(words4(String("FieldAssign"), num(comp_place.slot), comp_place.ty.clone(), rhs_comp)))
+                            } else {
+                                lhs_comp := join(words5(String("Local"), num(comp_place.slot), comp_place.ty.clone(), num(span.start), num(span.end)))
+                                self.statements.push(join(words4(String("FieldAssign"), num(comp_place.slot), comp_place.ty.clone(), join(words5(String("Binary"), op_name.clone(), lhs_comp, rhs_comp, comp_place.ty.clone())))))
+                            }
+                            k += 1
+                        }
+                        return Result::Ok(false)
+                    }
+                }
+            }
             place = self.field_step_at(place, names[position].clone(), name_start, name_start + names[position].len())?
             position += 1
         }
@@ -5387,8 +5517,13 @@ extend Lowering {
             return Result::Err(unsupported("cast where another type is expected"))
         }
         mut context := String("")
-        when self.literal_value(value).is_some() && is_integer_word(target.clone()) {
-            context = target.clone()
+        lit := self.literal_value(value)
+        when lit.is_some() && is_integer_word(target.clone()) {
+            when lit.unwrap() <= integer_maximum(target.clone()) {
+                context = target.clone()
+            } else when lit.unwrap() > integer_maximum(String("I64")) {
+                context = String("U64")
+            }
         }
         operand := self.expression(value, context)?
         source := operand.ty.clone()

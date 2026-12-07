@@ -1,0 +1,18 @@
+// test: run
+// out: 10
+// out: 2
+// out: Alice
+
+struct Player {
+    x: i32,
+    y: i32,
+    name: String,
+}
+
+fun main() {
+    base := Player { x: 1, y: 2, name: String("Alice") }
+    moved := Player { x: 10, ..base }
+    echo moved.x
+    echo moved.y
+    echo moved.name
+}

@@ -1,0 +1,10 @@
+// test: run
+// out: 10
+// out: 20
+
+fun main() {
+    arr := [10, 20, 30, 40]
+    [first, second, ..] := arr
+    echo first
+    echo second
+}

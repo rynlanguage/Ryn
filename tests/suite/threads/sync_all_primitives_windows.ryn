@@ -1,0 +1,44 @@
+// test: run
+// out: 1
+// out: 2
+// out: 3
+// out: 1
+// out: 42
+
+use std::sync
+
+fun once_init() {
+    echo 1
+}
+
+fun main() {
+    rw := sync::RwLock::new()
+    when rw.is_valid() {
+        g1 := rw.read()
+        when g1.is_held() {
+            echo 1
+        }
+    }
+    rw2 := sync::RwLock::new()
+    when rw2.is_valid() {
+        g2 := rw2.write()
+        when g2.is_held() {
+            echo 2
+        }
+    }
+    cv := sync::Condvar::new()
+    when cv.is_valid() {
+        cv.notify_one()
+        echo 3
+    }
+    once := sync::Once::new()
+    init_fn: extern "C" fun() = once_init
+    once.call(init_fn)
+    once.call(init_fn)
+
+    loc := sync::Local::new()
+    when loc.is_valid() {
+        loc.set(42 as *u8)
+        echo loc.get() as u64
+    }
+}

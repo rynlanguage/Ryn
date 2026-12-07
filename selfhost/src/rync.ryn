@@ -802,7 +802,7 @@ fun rync_prune_runtime(runtime: String, words: Map<String, bool>) -> String {
                 while next_end < runtime.len() && (runtime.byte_at(next_end) as u64) != 10 {
                     next_end += 1
                 }
-                when next_end == cursor + 1 && (runtime.byte_at(cursor) as u64) == 125 {
+                when (next_end == cursor + 1 || (next_end == cursor + 2 && (runtime.byte_at(cursor + 1) as u64) == 13)) && (runtime.byte_at(cursor) as u64) == 125 {
                     done = true
                 }
                 cursor = next_end + 1
@@ -850,6 +850,8 @@ fun rync_prune_runtime(runtime: String, words: Map<String, bool>) -> String {
     when words.contains_key(String("eprint")) || words.contains_key(String("eprintln")) || words.contains_key(String("io")) {
         needed.insert(String("__rt_system_write_stderr"), true)
     }
+    has_sync := words.contains_key(String("sync")) || words.contains_key(String("Mutex")) || words.contains_key(String("JoinHandle")) || words.contains_key(String("RwLock")) || words.contains_key(String("Condvar")) || words.contains_key(String("Barrier")) || words.contains_key(String("Once")) || words.contains_key(String("Local"))
+    has_net := words.contains_key(String("net")) || words.contains_key(String("TcpStream")) || words.contains_key(String("TcpListener")) || words.contains_key(String("UdpSocket")) || words.contains_key(String("Dns"))
     mut keep: Vec<bool> = Vec()
     mut at_item: u64 = 0
     while at_item < names.len() {
@@ -871,6 +873,12 @@ fun rync_prune_runtime(runtime: String, words: Map<String, bool>) -> String {
                         cut += 1
                     }
                     when cut + 1 < rest.len() && words.contains_key(rest.slice(cut + 1, rest.len())) {
+                        wanted = true
+                    }
+                    when !wanted && has_sync && (rest.starts_with("system_mutex_") || rest.starts_with("system_join_") || rest.starts_with("system_rw_lock_") || rest.starts_with("system_condvar_") || rest.starts_with("system_barrier_") || rest.starts_with("system_once_") || rest.starts_with("system_local_")) {
+                        wanted = true
+                    }
+                    when !wanted && has_net && (rest.starts_with("system_tcp_") || rest.starts_with("system_udp_") || rest.starts_with("system_dns_")) {
                         wanted = true
                     }
                     // Or any word of the operation's name (`file`, `dir`, `env`, `args`).

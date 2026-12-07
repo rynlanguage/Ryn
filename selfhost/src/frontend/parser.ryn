@@ -582,6 +582,9 @@ extend Parser {
         when self.kind_at(self.at + 1) == lexer::Tk::RBRACE {
             return !self.condition_context
         }
+        when self.kind_at(self.at + 1) == lexer::Tk::DOT_DOT {
+            return !self.condition_context
+        }
         when self.kind_at(self.at + 1) == lexer::Tk::IDENT && self.kind_at(self.at + 2) == lexer::Tk::COLON {
             return !self.condition_context || !self.typed_declaration_after_colon(self.at + 2)
         }
@@ -1509,6 +1512,33 @@ extend Parser {
         return self.named_type(Ty::NAMED, name, start, end)
     }
 
+    fun register_unit_type(mut self, start: u64, end: u64) -> u64 {
+        key := String("Unit")
+        name := String("$RynTuple#Unit")
+        when !self.tuple_type_names.contains_key(key.clone()) {
+            self.tuple_type_names.insert(key, name.clone())
+            bool_ty := self.new_type(Ty::BOOL, String(), 0, 0, 0, false, false, Vec<u64>(), start, end)
+            mut encoded := String()
+            encoded.append(enc_str(String("_0")))
+            encoded.append(self.encode_type(bool_ty))
+            encoded.append(enc_bool(false))
+            encoded.append(enc_span(start, end))
+            mut out := String("\n")
+            out.append(enc_str(name.clone()))
+            out.append(enc_uint(0))
+            out.append(enc_list(1, encoded))
+            out.append(enc_bool(false))
+            out.append(enc_bool(false))
+            out.append(enc_none())
+            out.append(enc_uint(0))
+            out.append(enc_text(""))
+            out.append(enc_text(""))
+            out.append(enc_span(start, end))
+            self.tuple_type_structs.push(out)
+        }
+        return self.named_type(Ty::NAMED, name, start, end)
+    }
+
     fun expect_type_greater(mut self, message: str) -> Result<lexer::Token, lexer::Diag> {
         token := self.peek()
         when token.kind == lexer::Tk::GREATER {
@@ -1592,6 +1622,10 @@ extend Parser {
         }
         when self.peek_kind() == lexer::Tk::LPAREN {
             start := self.next().start
+            when self.peek_kind() == lexer::Tk::RPAREN {
+                closing := self.next()
+                return Result::Ok(self.register_unit_type(start, closing.end))
+            }
             first := self.type_name()?
             when self.peek_kind() != lexer::Tk::COMMA {
                 self.expect(lexer::Tk::RPAREN, "expected `)` after parenthesized type")?
@@ -1915,13 +1949,17 @@ extend Parser {
         mut derive_end: u64 = 0
         mut kernel_local: u64 = 0
         mut kernel_start: u64 = 0
-        when self.peek_kind() == lexer::Tk::HASH {
+        while self.peek_kind() == lexer::Tk::HASH {
             when self.ident_at(self.at + 2, "drop") {
                 drop_function = self.drop_attribute()?
                 has_drop = true
             } else when self.ident_at(self.at + 2, "derive") {
                 derive_start = self.peek().start
-                derives = self.derive_attribute()?
+                for trait_name in self.derive_attribute()? {
+                    when !contains_text(derives.clone(), trait_name.clone()) {
+                        derives.push(trait_name)
+                    }
+                }
                 derive_end = self.prev_end()
                 has_derive = true
             } else when self.ident_at(self.at + 2, "kernel") {
@@ -1933,7 +1971,9 @@ extend Parser {
                 // `packed` and `align(N)` are kept as pseudo-derive entries (`$packed=N`, `$align=N`): they travel with the
                 // structure through the tree, and only the layout code reads them.
                 for entry in layout_entries {
-                    derives.push(entry)
+                    when !contains_text(derives.clone(), entry.clone()) {
+                        derives.push(entry)
+                    }
                 }
             }
         }
@@ -1986,6 +2026,10 @@ extend Parser {
         }
         when kind == lexer::Tk::CONST {
             self.declared = self.top_level_constant(public)?
+            return Result::Ok(7)
+        }
+        when self.peek_is_ident("static_assert") {
+            self.declared = self.top_level_static_assert()?
             return Result::Ok(7)
         }
         when self.peek_is_ident("extern") {
@@ -2455,6 +2499,58 @@ extend Parser {
         out.append(enc_uint(0))
         out.append(enc_some(value.code))
         out.append(enc_span(span_start, value.end))
+        return Result::Ok(out)
+    }
+
+    // A top-level `static_assert(cond[, "msg"])` is lowered as a synthetic parameterless function
+    // containing the call so `constants` and `comptime` check and remove it with the same rules.
+    fun top_level_static_assert(mut self) -> Result<String, lexer::Diag> {
+        tok := self.next()
+        self.expect(lexer::Tk::LPAREN, "expected `(` after `static_assert`")?
+        mut arguments := String()
+        mut arg_count: u64 = 0
+        when self.peek_kind() != lexer::Tk::RPAREN {
+            first := self.expression(0)?
+            arguments.append(first.code)
+            arg_count += 1
+            while self.peek_kind() == lexer::Tk::COMMA {
+                self.skip()
+                when self.peek_kind() == lexer::Tk::RPAREN {
+                    break
+                }
+                next_arg := self.expression(0)?
+                arguments.append(next_arg.code)
+                arg_count += 1
+            }
+        }
+        end := (self.expect(lexer::Tk::RPAREN, "expected `)` after `static_assert` arguments")?).end
+        when self.peek_kind() == lexer::Tk::SEMICOLON {
+            self.skip()
+        }
+        mut call := String("\n")
+        call.append(word("Call"))
+        call.append(enc_str(String("static_assert")))
+        call.append(enc_uint(0))
+        call.append(enc_list(arg_count, arguments))
+        call.append(enc_span(tok.start, end))
+
+        mut fn_name := String("$static_assert#")
+        fn_name.append(String(tok.start))
+        mut out := String("\n")
+        out.append(enc_str(self.qualified_declaration_name(fn_name)))
+        out.append(enc_bool(false))
+        out.append(enc_bool(false))
+        out.append(enc_uint(0))
+        out.append(enc_none())
+        out.append(enc_uint(0))
+        out.append(enc_uint(0))
+        out.append(enc_bool(false))
+        out.append(enc_text(""))
+        out.append(enc_uint(0))
+        out.append(enc_none())
+        out.append(enc_list(1, call))
+        out.append(enc_none())
+        out.append(enc_span(tok.start, end))
         return Result::Ok(out)
     }
 
@@ -3275,6 +3371,9 @@ extend Parser {
             // An array pattern `[a, b, c]`.
             mut at := index + 1
             while true {
+                when self.kind_at(at) == lexer::Tk::DOT_DOT && self.kind_at(at + 1) == lexer::Tk::RBRACKET {
+                    return Option::Some(at + 2)
+                }
                 end := self.destructure_pattern_end(at)
                 when end.is_none() {
                     return Option::None
@@ -3295,6 +3394,9 @@ extend Parser {
             mut at := index + 1
             mut count: u64 = 0
             while true {
+                when self.kind_at(at) == lexer::Tk::DOT_DOT && self.kind_at(at + 1) == lexer::Tk::RBRACKET {
+                    return Option::Some(at + 2)
+                }
                 end := self.destructure_pattern_end(at)
                 when end.is_none() {
                     return Option::None
@@ -3339,17 +3441,22 @@ extend Parser {
             self.skip()
             mut index: u64 = 0
             mut more := true
-            while more {
-                mut place := String("[")
-                place.append(String(index))
-                element := self.destructure_element(temporary.clone(), place)?
-                group.code.append(element.code)
-                group.count += element.count
-                index += 1
-                when self.peek_kind() == lexer::Tk::COMMA {
+            while more && self.peek_kind() != lexer::Tk::RBRACKET {
+                when self.peek_kind() == lexer::Tk::DOT_DOT {
                     self.skip()
-                } else {
                     more = false
+                } else {
+                    mut place := String("[")
+                    place.append(String(index))
+                    element := self.destructure_element(temporary.clone(), place)?
+                    group.code.append(element.code)
+                    group.count += element.count
+                    index += 1
+                    when self.peek_kind() == lexer::Tk::COMMA {
+                        self.skip()
+                    } else {
+                        more = false
+                    }
                 }
             }
             self.expect(lexer::Tk::RBRACKET, "expected `]` after array destructuring names")?
@@ -4289,7 +4396,7 @@ extend Parser {
     // Splits an interpolated echo string into text and value parts. Returns
     // `count == 0` when the string uses no template syntax; otherwise `code`
     // is the encoded part list. Spans map back into the raw source literal.
-    fun print_template(self, value: String, string_start: u64, string_end: u64) -> Result<Encoded, lexer::Diag> {
+    fun print_template(mut self, value: String, string_start: u64, string_end: u64) -> Result<Encoded, lexer::Diag> {
         raw_start := string_start + 1
         mut raw_end: u64 = 0
         when string_end > 0 {
@@ -4375,13 +4482,51 @@ extend Parser {
                     }
                 }
                 when !valid {
-                    return Result::Err(lexer::diag_help(
-                        "R0014",
-                        String("echo interpolation must contain a variable name or field path"),
-                        mapped_offset(offsets.clone(), raw_end, open),
-                        mapped_offset(offsets.clone(), raw_end, name_end + 1),
-                        String("use a variable such as `{name}` or a field path such as `{player.health}`")
-                    ))
+                    mut parsed_expr := false
+                    mut expr_code := String()
+                    when !name.is_empty() {
+                        lexed := lexer::lex(name.clone(), false)
+                        when !lexed.failed {
+                            saved_src := self.src.clone()
+                            saved_tokens := self.tokens.clone()
+                            saved_texts := self.texts.clone()
+                            saved_at := self.at
+                            self.src = name.clone()
+                            self.tokens = lexed.tokens
+                            self.texts = lexed.texts
+                            self.at = 0
+                            sub_res := self.expression(0)
+                            when sub_res.is_ok() && self.peek_kind() == lexer::Tk::EOF {
+                                expr_code = sub_res.unwrap().code
+                                parsed_expr = true
+                            }
+                            self.src = saved_src
+                            self.tokens = saved_tokens
+                            self.texts = saved_texts
+                            self.at = saved_at
+                        }
+                    }
+                    when !parsed_expr {
+                        return Result::Err(lexer::diag_help(
+                            "R0014",
+                            String("echo interpolation must contain an expression, variable name, or field path"),
+                            mapped_offset(offsets.clone(), raw_end, open),
+                            mapped_offset(offsets.clone(), raw_end, name_end + 1),
+                            String("use a variable such as `{name}`, a field path `{player.health}`, or an expression `{a + b}`")
+                        ))
+                    }
+                    when !text.is_empty() {
+                        parts.append(word("T"))
+                        parts.append(enc_str(text.clone()))
+                        part_count += 1
+                        text = String()
+                    }
+                    parts.append(word("V"))
+                    parts.append(expr_code)
+                    part_count += 1
+                    at = name_end + 1
+                    used = true
+                    continue
                 }
                 when !text.is_empty() {
                     parts.append(word("T"))
@@ -4625,6 +4770,14 @@ extend Parser {
     }
 
     fun struct_literal_field(mut self) -> Result<String, lexer::Diag> {
+        when self.peek_kind() == lexer::Tk::DOT_DOT {
+            dot := self.next()
+            base := self.expression(0)?
+            mut rest := enc_str(String("$rest"))
+            rest.append(base.code)
+            rest.append(enc_span(dot.start, base.end))
+            return Result::Ok(rest)
+        }
         field := self.ident("expected field name in structure literal")?
         // `Player { name, hp }`: a field with no `:` takes the variable of the same name.
         when self.peek_kind() == lexer::Tk::COMMA || self.peek_kind() == lexer::Tk::RBRACE {
@@ -4951,14 +5104,20 @@ extend Parser {
         } else when kind == lexer::Tk::LPAREN {
             when self.peek_kind() == lexer::Tk::RPAREN {
                 end := self.next().end
-                return Result::Err(lexer::diag_help(
-                    "R0012",
-                    String("empty tuple values are not supported"),
-                    start,
-                    end,
-                    String("use a tuple with at least one element")
-                ))
-            }
+                self.register_unit_type(start, end)
+                mut field_code := String("\n")
+                field_code.append(enc_str(String("_0")))
+                mut lit_false := word("Bool")
+                lit_false.append(enc_bool(false))
+                lit_false.append(enc_span(start, end))
+                field_code.append(lit_false)
+                field_code.append(enc_span(start, end))
+                mut code := word("Struct")
+                code.append(enc_str(String("$RynTuple#Unit")))
+                code.append(enc_list(1, field_code))
+                code.append(enc_span(start, end))
+                left = plain_expr(code, start, end)
+            } else {
             first := self.expression(0)?
             when self.peek_kind() == lexer::Tk::COMMA {
                 mut values := first.code
@@ -4979,6 +5138,7 @@ extend Parser {
             } else {
                 self.expect(lexer::Tk::RPAREN, "expected `)` after expression")?
                 left = first
+            }
             }
         } else when is_reserved_keyword(token.kind) {
             mut message := String("`")

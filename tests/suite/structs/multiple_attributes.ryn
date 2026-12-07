@@ -1,0 +1,18 @@
+// test: run
+// out: 0
+// out: 0
+// out: 8
+
+#[repr(C)]
+#[derive(Default)]
+struct Pair {
+    a: i32,
+    b: i32,
+}
+
+fun main() {
+    p := Pair::default()
+    echo p.a
+    echo p.b
+    echo sizeof(Pair)
+}

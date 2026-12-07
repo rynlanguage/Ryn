@@ -79,6 +79,8 @@ def run(path):
     case = header(source)
     if WINDOWS and case["target"] == "linux":
         return "skip", path, "Linux-only program (`// target: linux`)"
+    if not WINDOWS and case["target"] == "windows":
+        return "skip", path, "Windows-only program (`// target: windows`)"
     if case["kind"] not in ("run", "fail"):
         return "skip", path, "no `// test:` header"
     with tempfile.TemporaryDirectory(prefix="ryn-native-source-") as directory:

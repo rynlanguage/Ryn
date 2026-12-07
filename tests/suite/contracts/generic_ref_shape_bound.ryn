@@ -1,0 +1,13 @@
+// test: fail
+// code: R0450
+
+shape Named {
+    fun label(self) -> i32;
+}
+
+fun bad<T: Named>(x: &T) -> i32 {
+    return x.missing()
+}
+
+fun main() {
+}

@@ -1,0 +1,35 @@
+// test: run
+// target: windows
+// out: x=42 ok
+
+extern "C" fun malloc(size: u64) -> *u8;
+extern "C" fun free(block: *u8);
+extern "C" fun wsprintfA(buffer: *u8, format: *u8, ...) -> i32;
+
+fun poke(address: u64, value: u8) {
+    slot := address as *u8
+    *slot = value
+}
+
+fun cstr(text: str) -> *u8 {
+    buf := malloc(text.len() + 1)
+    mut i: u64 = 0
+    while i < text.len() {
+        poke(buf as u64 + i, text.byte_at(i))
+        i += 1
+    }
+    poke(buf as u64 + text.len(), 0 as u8)
+    return buf
+}
+
+fun main() {
+    buf := malloc(64)
+    fmt := cstr("x=%d %s")
+    ok := cstr("ok")
+    n := wsprintfA(buf, fmt, 42 as i32, ok)
+    s := __native_string_from_raw(buf, n as u64)
+    echo s
+    free(ok)
+    free(fmt)
+    free(buf)
+}

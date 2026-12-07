@@ -1,0 +1,11 @@
+// test: run
+// out: 44
+// out: 44
+
+const WRAPPED: u8 = 300 as u8
+
+fun main() {
+    runtime_wrapped := 300 as u8
+    echo WRAPPED
+    echo runtime_wrapped
+}

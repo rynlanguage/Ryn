@@ -1,0 +1,6 @@
+// test: fail
+// code: R0426
+use util
+fun main() {
+    b := util::Boxed { secret: 7 }
+}

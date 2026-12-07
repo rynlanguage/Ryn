@@ -1,0 +1,11 @@
+// test: run
+// out: 12
+
+const LIMIT: i32 = 12
+
+static_assert(LIMIT == 12, "limit must be 12")
+static_assert(1 + 1 == 2)
+
+fun main() {
+    echo LIMIT
+}

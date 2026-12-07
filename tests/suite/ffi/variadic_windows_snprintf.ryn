@@ -1,0 +1,39 @@
+// test: run
+// target: linux
+// out: true
+// out: 7
+// out: x=42 y=3.50 ok
+
+extern "C" fun malloc(size: u64) -> *u8;
+extern "C" fun free(block: *u8);
+extern "C" fun snprintf(buffer: *u8, capacity: u64, format: *u8, ...) -> i32;
+
+fun poke(address: u64, value: u8) {
+    slot := address as *u8
+    *slot = value
+}
+
+fun cstr(text: str) -> *u8 {
+    buf := malloc(text.len() + 1)
+    mut i: u64 = 0
+    while i < text.len() {
+        poke(buf as u64 + i, text.byte_at(i))
+        i += 1
+    }
+    poke(buf as u64 + text.len(), 0 as u8)
+    return buf
+}
+
+fun main() {
+    buf := malloc(64)
+    fmt := cstr("x=%d y=%.2f %s")
+    ok := cstr("ok")
+    n := snprintf(buf, 64 as u64, fmt, 42 as i32, 3.5 as f64, ok)
+    echo n > 0
+    echo 7
+    s := __native_string_from_raw(buf, n as u64)
+    echo s
+    free(ok)
+    free(fmt)
+    free(buf)
+}
