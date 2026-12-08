@@ -85,8 +85,26 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $source 'stdlib'))) { throw 'The release archive does not contain the standard library.' }
 
     $null = New-Item -ItemType Directory -Path $InstallDir -Force
+    # Clean up any leftover .old binaries from a previous self-update.
+    Get-ChildItem -LiteralPath $InstallDir -Filter '*.old' -File -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
     foreach ($entry in Get-ChildItem -LiteralPath $source) {
-        Copy-Item -LiteralPath $entry.FullName -Destination $InstallDir -Recurse -Force
+        $destPath = Join-Path $InstallDir $entry.Name
+        if (-not $entry.PSIsContainer -and (Test-Path -LiteralPath $destPath)) {
+            try {
+                Copy-Item -LiteralPath $entry.FullName -Destination $destPath -Force -ErrorAction Stop
+            }
+            catch {
+                # Windows locks a running .exe against overwrite, but allows renaming it out of the way.
+                $backupPath = "$destPath.old"
+                Remove-Item -LiteralPath $backupPath -Force -ErrorAction SilentlyContinue
+                Move-Item -LiteralPath $destPath -Destination $backupPath -Force
+                Copy-Item -LiteralPath $entry.FullName -Destination $destPath -Force
+            }
+        }
+        else {
+            Copy-Item -LiteralPath $entry.FullName -Destination $InstallDir -Recurse -Force
+        }
     }
     $destination = Join-Path $InstallDir 'ryn.exe'
 
