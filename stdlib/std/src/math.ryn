@@ -15,3 +15,59 @@ pub fun log2(value: f64) -> f64 { return __math_log2(value) }
 pub fun log10(value: f64) -> f64 { return __math_log10(value) }
 pub fun random() -> f64 { return __math_random() }
 pub fun random_range(min_value: f64, max_value: f64) -> f64 { return __math_random_range(min_value, max_value) }
+
+pub const PI: f64 = 3.141592653589793
+pub const TAU: f64 = 6.283185307179586
+
+pub fun lerp(a: f64, b: f64, t: f64) -> f64 => a + (b - a) * t
+
+pub fun smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+    when edge1 == edge0 { return 0.0 }
+    t := clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+}
+
+pub fun deg_to_rad(deg: f64) -> f64 => deg * 0.017453292519943295
+pub fun rad_to_deg(rad: f64) -> f64 => rad * 57.29577951308232
+
+pub fun abs_i32(v: i32) -> i32 {
+    when v < 0 { return -v }
+    return v
+}
+
+pub fun min_i32(a: i32, b: i32) -> i32 {
+    when a < b { return a }
+    return b
+}
+
+pub fun max_i32(a: i32, b: i32) -> i32 {
+    when a > b { return a }
+    return b
+}
+
+pub fun clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    when v < lo { return lo }
+    when v > hi { return hi }
+    return v
+}
+
+pub fun abs_i64(v: i64) -> i64 {
+    when v < 0 { return -v }
+    return v
+}
+
+pub fun min_i64(a: i64, b: i64) -> i64 {
+    when a < b { return a }
+    return b
+}
+
+pub fun max_i64(a: i64, b: i64) -> i64 {
+    when a > b { return a }
+    return b
+}
+
+pub fun clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    when v < lo { return lo }
+    when v > hi { return hi }
+    return v
+}

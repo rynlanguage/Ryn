@@ -5406,19 +5406,33 @@ extend Lowering {
             when segment.is_empty() {
                 return Option::None
             }
+            mut is_call := false
+            mut ident := segment.clone()
+            when ident.ends_with("()") && ident.len() > 2 {
+                is_call = true
+                ident = ident.slice(0, ident.len() - 2)
+            }
             mut at: u64 = 0
-            while at < segment.len() {
-                byte := segment.byte_at(at) as u64
+            while at < ident.len() {
+                byte := ident.byte_at(at) as u64
                 when !((byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || byte == 95 || (at > 0 && byte >= 48 && byte <= 57)) {
                     return Option::None
                 }
                 at += 1
             }
             when first {
-                value = self.add_expr(ast::ExprTree::NameRef(segment, span))
+                when is_call {
+                    value = self.add_expr(ast::ExprTree::CallE(ident, Vec(), Vec(), span))
+                } else {
+                    value = self.add_expr(ast::ExprTree::NameRef(ident, span))
+                }
                 first = false
             } else {
-                value = self.add_expr(ast::ExprTree::FieldE(value, segment, span, span))
+                when is_call {
+                    value = self.add_expr(ast::ExprTree::MethodCallE(value, ident, Vec(), Vec(), span))
+                } else {
+                    value = self.add_expr(ast::ExprTree::FieldE(value, ident, span, span))
+                }
             }
         }
         ty := self.value_hint(value)

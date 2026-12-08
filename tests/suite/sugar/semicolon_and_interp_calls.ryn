@@ -1,0 +1,16 @@
+// test: run
+// out: 12
+// out: len=3 ans=42
+
+fun answer() -> i32 => 42
+
+fun main() {
+    mut a := 1
+    mut b := 2
+    when true { a = 10; b = 2; }
+    echo a + b
+
+    nums: Vec<i32> = [10, 20, 30]
+    msg := "len={nums.len()} ans={answer()}"
+    echo msg
+}

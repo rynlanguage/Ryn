@@ -4,6 +4,17 @@ All notable changes to Ryn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses a `0.x` version
 sequence: minor releases may change language details while the compiler is pre-1.0.
 
+## [0.1.18] — 2026-12-08 — Package publish fix & language ergonomics
+
+- Parser & interpolation (`selfhost/src/frontend/parser.ryn`, `selfhost/src/middle/lower.ryn`):
+  - Optional `;` statement separators inside all control-flow and block bodies (`when true { a = 1; b = 2 }`).
+  - Compound dereference assignment (`*p += 1`, `*p -= 2`, `*p *= 3`, etc.).
+  - Zero-argument method and function calls in string literal interpolation (`"len={nums.len()} ans={answer()}"`).
+- Standard library (`stdlib/std/src/math.ryn`):
+  - Added `PI`, `TAU`, `lerp`, `smoothstep`, `deg_to_rad`, `rad_to_deg`, `abs_i32`/`min_i32`/`max_i32`/`clamp_i32`, `abs_i64`/`min_i64`/`max_i64`/`clamp_i64`.
+- CLI & packaging (`selfhost/src/driver/pkg.ryn`):
+  - Fixed `copy_tree` and `pack` in `ryn publish` to join directory paths with `pkg_entry_name` (`name`) instead of raw `read_dir` paths, fixing `R0439: the archive must contain Ryn sources under src/` on Windows and Linux.
+
 ## [0.1.17] — 2026-12-08 — Multiline & raw strings, Luau ergonomics, std::noise & keyboard input names
 
 - Lexer & string literals (`selfhost/src/frontend/lexer.ryn`):

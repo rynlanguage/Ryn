@@ -1,0 +1,21 @@
+// test: run
+// out: 15
+// out: 5 10 15
+// out: 15
+
+use std::math
+
+fun add_to(p: &mut i32, delta: i32) {
+    *p += delta
+    *p *= 2
+    *p -= 5
+}
+
+fun main() {
+    mut x: i32 = 5
+    add_to(&mut x, 5)
+    echo x
+
+    echo "{math::clamp_i32(2, 5, 10)} {math::max_i32(4, 10)} {math::abs_i32(-15)}"
+    echo math::lerp(10.0, 20.0, 0.5)
+}

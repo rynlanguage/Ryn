@@ -3303,6 +3303,12 @@ extend Parser {
         mut body_count: u64 = 0
         mut tail := enc_none()
         while self.peek_kind() != lexer::Tk::RBRACE && self.peek_kind() != lexer::Tk::EOF {
+            while self.peek_kind() == lexer::Tk::SEMICOLON {
+                self.skip()
+            }
+            when self.peek_kind() == lexer::Tk::RBRACE || self.peek_kind() == lexer::Tk::EOF {
+                break
+            }
             statement_start := self.at
             starts := self.starts_statement(!has_return) || self.call_is_statement_before_result(has_return)
             mut is_tail_when := false
@@ -4032,6 +4038,22 @@ extend Parser {
         when target.kind != Ek::DEREF {
             return Result::Err(self.error("expected a dereference assignment target"))
         }
+        op := compound_op_name(self.peek_kind())
+        when op != "" {
+            self.skip()
+            value := self.expression(0)?
+            mut combined := word("Binary")
+            combined.append(word(op))
+            combined.append(target.code)
+            combined.append(value.code)
+            combined.append(enc_span(target.start, value.end))
+            mut out := String("\n")
+            out.append(word("DerefAssign"))
+            out.append(target.head)
+            out.append(combined)
+            out.append(enc_span(target.start, value.end))
+            return Result::Ok(out)
+        }
         self.expect(lexer::Tk::EQUAL, "expected `=` after dereference assignment target")?
         value := self.expression(0)?
         mut out := String("\n")
@@ -4173,6 +4195,12 @@ extend Parser {
         mut statements := String()
         mut count: u64 = 0
         while self.peek_kind() != lexer::Tk::RBRACE && self.peek_kind() != lexer::Tk::EOF {
+            while self.peek_kind() == lexer::Tk::SEMICOLON {
+                self.skip()
+            }
+            when self.peek_kind() == lexer::Tk::RBRACE || self.peek_kind() == lexer::Tk::EOF {
+                break
+            }
             statement_start := self.at
             statement := self.statement_group()
             when statement.is_ok() {
@@ -5498,7 +5526,7 @@ extend Parser {
                 continue
             }
             when kind == lexer::Tk::STAR && self.kind_at(self.at + 1) == lexer::Tk::IDENT
-                && self.kind_at(self.at + 2) == lexer::Tk::EQUAL {
+                && is_assignment_kind(self.kind_at(self.at + 2)) {
                 break
             }
             // `|>` and `??` bind loosest and are left-associative, like the bootstrap parser.
