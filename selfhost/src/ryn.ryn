@@ -721,7 +721,7 @@ fun main() -> i32 {
         return 0
     }
     when command == "-V" || command == "--version" || command == "version" {
-        echo "ryn 0.1.13"
+        echo "ryn 0.1.14"
         return 0
     }
     when command == "bench" {

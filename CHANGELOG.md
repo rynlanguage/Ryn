@@ -4,7 +4,25 @@ All notable changes to Ryn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses a `0.x` version
 sequence: minor releases may change language details while the compiler is pre-1.0.
 
-## Unreleased — borrowing and native execution
+## [0.1.14] — 2026-12-08 — Windows parity, stdlib expansion, fmt, test & sugar
+
+- CLI tooling:
+  - `ryn fmt [--check] [path...]`: official lossless formatter (`selfhost/src/driver/fmt.ryn`), 4-space indentation, comment/string/UTF-8 safe, `--check` exits 1 when formatting is needed.
+  - `ryn test [path] [--filter <name>]`: built-in `#[test]` attribute and isolated per-test runner (`selfhost/src/ryn.ryn`, `selfhost/src/frontend/parser.ryn`).
+- Windows parity:
+  - `std::net` (`TcpStream`, `TcpListener`, `UdpSocket`, `Dns::resolve`) via Winsock2 (`ws2_32.dll`).
+  - Full `std::sync` on Windows (`JoinHandle`, `RwLock`, `Condvar`, `Barrier`, `Once`, `Local`) via Win32 `CreateThread`/`SRWLock`/`CONDITION_VARIABLE`/`TlsAlloc`.
+  - Variadic `extern "C"` calls on Windows (Win64 ABI XMM+GPR float passing; `wsprintfA`/`wsprintfW` and `_snprintf` mapping).
+  - `std::math::random()` on Windows via `ucrtbase!rand_s`.
+- Standard library additions:
+  - `std::canvas`: 2D Win32 window + `Texture` + `Color` + 2D shapes + software 3D renderer (`Vec3`, `Camera3D`, `Mesh::cube`/`pyramid`/`floor`, Z-buffer, directional lighting).
+  - `std::json` (arena-based `JsonDoc`), `std::http` (`HttpResponse`, `get`, `post`), `std::sha256`, `std::rng`, `std::csv`, `std::base64`, `std::hex`, `std::args`, `std::fmt`, and `TcpStream::write_string`.
+- Language & compiler improvements:
+  - Multiple attributes per declaration (`#[repr(C)] #[derive(Default)]`), top-level `static_assert`, `()` unit tuple, runtime integer cast wrapping consistent with `const` (`300 as u8 == 44`).
+  - `..base` struct update spread, expressions in `echo "{a + b}"` interpolation, `[a, b, ..]` array destructure rest, writable swizzles (`v.xy = other`, `v.xz += delta`).
+  - `R0426` privacy check for private fields in struct literals from other modules; `shape` bound checking on `&T`/`&mut T` generic parameters; CRLF fix in `rync_prune_runtime`.
+
+### Earlier 0.1.14 (Unreleased) work included in this release:
 
 - GPU kernels and the SPIR-V target. `#[kernel(local = N)]` (1 to 1024) marks a free function without a result whose
   parameters are buffers, `&[T]` (read only) or `&mut [T]`, of u32, i32, u64, i64, f32 or f64. `global_id()`, `local_id()`
