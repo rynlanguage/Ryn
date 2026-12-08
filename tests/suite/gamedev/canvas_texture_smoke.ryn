@@ -6,8 +6,11 @@ use std::canvas
 
 fun main() {
     mut tex := canvas::Texture::new(4, 4)
-    tex.fill_rect(1, 1, 2, 2, 16777215 as u32)
-    when tex.pixels[5] == (16777215 as u32) {
+    tex.fill_rect(1, 1, 2, 2, canvas::Color::WHITE)
+    cube := canvas::Mesh::cube(1.0, canvas::Color::CYAN)
+    pyr := canvas::Mesh::pyramid(1.0, canvas::Color::GOLD)
+    cam := canvas::Camera3D::new()
+    when tex.pixels[5] == canvas::Color::WHITE && cube.tris.len() == 12 && pyr.tris.len() == 6 && cam.pos.z < 0.0 {
         echo "ok"
     }
 }

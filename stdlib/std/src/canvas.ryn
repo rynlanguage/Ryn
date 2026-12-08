@@ -1,4 +1,150 @@
-// Proste okno 2D i tekstury (Win32 GDI StretchDIBits na Windows).
+// Proste okno 2D i 3D (tekstury, ksztalty, kamera 3D, Z-bufor) przez Win32 GDI.
+use std::math
+
+pub struct Color {
+    pub value: u32,
+}
+
+extend Color {
+    pub fun rgb(r: u8, g: u8, b: u8) -> u32 {
+        return (((r as u32) << (16 as u32)) | ((g as u32) << (8 as u32)) | (b as u32))
+    }
+
+    pub fun shade(color: u32, factor: f64) -> u32 {
+        mut f := factor
+        when f < 0.0 { f = 0.0 }
+        when f > 1.0 { f = 1.0 }
+        r := ((((color >> (16 as u32)) & (255 as u32)) as f64) * f) as u32
+        g := ((((color >> (8 as u32)) & (255 as u32)) as f64) * f) as u32
+        b := (((color & (255 as u32)) as f64) * f) as u32
+        return (r << (16 as u32)) | (g << (8 as u32)) | b
+    }
+
+    pub const BLACK: u32 = 0 as u32
+    pub const WHITE: u32 = 16777215 as u32
+    pub const RED: u32   = 16724787 as u32
+    pub const GREEN: u32 = 3407718 as u32
+    pub const BLUE: u32  = 3381759 as u32
+    pub const GOLD: u32  = 16766720 as u32
+    pub const CYAN: u32  = 4571647 as u32
+    pub const GRAY: u32  = 8421504 as u32
+    pub const SPACE: u32 = 724256 as u32
+}
+
+#[derive(Clone)]
+pub struct Vec3 {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+extend Vec3 {
+    pub fun new(x: f64, y: f64, z: f64) -> Vec3 => Vec3 { x: x, y: y, z: z }
+    pub fun add(self, o: Vec3) -> Vec3 => Vec3 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z }
+    pub fun sub(self, o: Vec3) -> Vec3 => Vec3 { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z }
+    pub fun scale(self, s: f64) -> Vec3 => Vec3 { x: self.x * s, y: self.y * s, z: self.z * s }
+
+    pub fun rotate_y(self, angle: f64) -> Vec3 {
+        c := math::cos(angle)
+        s := math::sin(angle)
+        return Vec3 { x: self.x * c + self.z * s, y: self.y, z: self.z * c - self.x * s }
+    }
+
+    pub fun rotate_x(self, angle: f64) -> Vec3 {
+        c := math::cos(angle)
+        s := math::sin(angle)
+        return Vec3 { x: self.x, y: self.y * c - self.z * s, z: self.y * s + self.z * c }
+    }
+}
+
+#[derive(Clone)]
+pub struct Camera3D {
+    pub pos: Vec3,
+    pub yaw: f64,
+    pub pitch: f64,
+    pub fov: f64,
+}
+
+extend Camera3D {
+    pub fun new() -> Camera3D {
+        return Camera3D {
+            pos: Vec3 { x: 0.0, y: 0.0, z: -4.0 },
+            yaw: 0.0,
+            pitch: 0.0,
+            fov: 1.1,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Tri3D {
+    pub a: Vec3,
+    pub b: Vec3,
+    pub c: Vec3,
+    pub color: u32,
+    pub uv_mode: i32,
+}
+
+#[derive(Clone)]
+pub struct Mesh {
+    pub tris: Vec<Tri3D>,
+}
+
+extend Mesh {
+    fun push_quad(mut self, a: Vec3, b: Vec3, c: Vec3, d: Vec3, color: u32) {
+        self.tris.push(Tri3D { a: a.clone(), b: b.clone(), c: c.clone(), color: color, uv_mode: 0 })
+        self.tris.push(Tri3D { a: a, b: c, c: d, color: color, uv_mode: 1 })
+    }
+
+    pub fun cube(size: f64, color: u32) -> Mesh {
+        h := size * 0.5
+        p000 := Vec3::new(0.0 - h, 0.0 - h, 0.0 - h)
+        p100 := Vec3::new(h, 0.0 - h, 0.0 - h)
+        p110 := Vec3::new(h, h, 0.0 - h)
+        p010 := Vec3::new(0.0 - h, h, 0.0 - h)
+        p001 := Vec3::new(0.0 - h, 0.0 - h, h)
+        p101 := Vec3::new(h, 0.0 - h, h)
+        p111 := Vec3::new(h, h, h)
+        p011 := Vec3::new(0.0 - h, h, h)
+        mut m := Mesh { tris: Vec<Tri3D>() }
+        m.push_quad(p000.clone(), p010.clone(), p110.clone(), p100.clone(), color)
+        m.push_quad(p101.clone(), p111.clone(), p011.clone(), p001.clone(), color)
+        m.push_quad(p001.clone(), p011.clone(), p010.clone(), p000.clone(), color)
+        m.push_quad(p100.clone(), p110.clone(), p111.clone(), p101.clone(), color)
+        m.push_quad(p010.clone(), p011.clone(), p111.clone(), p110.clone(), color)
+        m.push_quad(p001.clone(), p000.clone(), p100.clone(), p101.clone(), color)
+        return m
+    }
+
+    pub fun pyramid(size: f64, color: u32) -> Mesh {
+        h := size * 0.5
+        top := Vec3::new(0.0, h, 0.0)
+        b0 := Vec3::new(0.0 - h, 0.0 - h, 0.0 - h)
+        b1 := Vec3::new(h, 0.0 - h, 0.0 - h)
+        b2 := Vec3::new(h, 0.0 - h, h)
+        b3 := Vec3::new(0.0 - h, 0.0 - h, h)
+        mut m := Mesh { tris: Vec<Tri3D>() }
+        m.tris.push(Tri3D { a: b0.clone(), b: top.clone(), c: b1.clone(), color: color, uv_mode: 0 })
+        m.tris.push(Tri3D { a: b1.clone(), b: top.clone(), c: b2.clone(), color: color, uv_mode: 0 })
+        m.tris.push(Tri3D { a: b2.clone(), b: top.clone(), c: b3.clone(), color: color, uv_mode: 0 })
+        m.tris.push(Tri3D { a: b3.clone(), b: top, c: b0.clone(), color: color, uv_mode: 0 })
+        m.push_quad(b3, b2, b1, b0, color)
+        return m
+    }
+
+    pub fun floor(size: f64, color: u32) -> Mesh {
+        h := size * 0.5
+        mut m := Mesh { tris: Vec<Tri3D>() }
+        m.push_quad(
+            Vec3::new(0.0 - h, 0.0, 0.0 - h),
+            Vec3::new(0.0 - h, 0.0, h),
+            Vec3::new(h, 0.0, h),
+            Vec3::new(h, 0.0, 0.0 - h),
+            color
+        )
+        return m
+    }
+}
 
 pub struct Texture {
     pub width: i32,
@@ -35,6 +181,21 @@ extend Texture {
                 x += 1
             }
             y += 1
+        }
+    }
+
+    pub fun fill_circle(mut self, cx: i32, cy: i32, r: i32, color: u32) {
+        r2 := r * r
+        mut dy := 0 - r
+        while dy <= r {
+            mut dx := 0 - r
+            while dx <= r {
+                when dx * dx + dy * dy <= r2 {
+                    self.set_pixel(cx + dx, cy + dy, color)
+                }
+                dx += 1
+            }
+            dy += 1
         }
     }
 }
@@ -113,7 +274,9 @@ fun release_canvas(canvas: Canvas) {
     msg := c_read_u64(s, 40) as *u8
     user32 := c_read_u64(s, 48) as *u8
     gdi32 := c_read_u64(s, 56) as *u8
+    zb := c_read_u64(s, 120) as *u8
     canvas_free_ptr(fb)
+    canvas_free_ptr(zb)
     canvas_free_ptr(bmi)
     canvas_free_ptr(msg)
     when !pointer_is_null(gdi32) { unload_library(gdi32) }
@@ -185,12 +348,13 @@ extend Canvas {
         c_u16(bmi, 14, 32 as u16)
 
         fb := canvas_alloc_zero(((width * height) as u64) * 4)
+        zb := canvas_alloc_zero(((width * height) as u64) * 4)
         msg := canvas_alloc_zero(64 as u64)
 
-        // state layout (120 bytes):
+        // state layout (128 bytes):
         // 0: hwnd, 8: width/height, 16: win_w/win_h, 24: fb, 32: bmi, 40: msg, 48: user32, 56: gdi32
-        // 64: is_win, 72: peek_msg, 80: trans_msg, 88: disp_msg, 96: get_dc, 104: rel_dc, 112: stretch_di
-        s := canvas_alloc_zero(120 as u64)
+        // 64: is_win, 72: peek_msg, 80: trans_msg, 88: disp_msg, 96: get_dc, 104: rel_dc, 112: stretch_di, 120: zbuffer
+        s := canvas_alloc_zero(128 as u64)
         c_u64(s, 0, hwnd as u64)
         c_i32(s, 8, width)
         c_i32(s, 12, height)
@@ -208,6 +372,7 @@ extend Canvas {
         c_u64(s, 96, load_symbol(user32, "GetDC") as u64)
         c_u64(s, 104, load_symbol(user32, "ReleaseDC") as u64)
         c_u64(s, 112, load_symbol(gdi32, "StretchDIBits") as u64)
+        c_u64(s, 120, zb as u64)
         return Canvas { state: s }
     }
 
@@ -233,11 +398,14 @@ extend Canvas {
         w := c_read_i32(s, 8)
         h := c_read_i32(s, 12)
         fb := c_read_u64(s, 24)
+        zb := c_read_u64(s, 120)
         total := (w * h) as u64
         mut i: u64 = 0
         while i < total {
             slot := (fb + i * 4) as *u32
             *slot = color
+            zslot := (zb + i * 4) as *i32
+            *zslot = 1000000000
             i += 1
         }
     }
@@ -277,6 +445,164 @@ extend Canvas {
                 tx += 1
             }
             ty += 1
+        }
+    }
+
+    pub fun draw_circle(self, cx: i32, cy: i32, r: i32, color: u32) {
+        r2 := r * r
+        mut dy := 0 - r
+        while dy <= r {
+            mut dx := 0 - r
+            while dx <= r {
+                when dx * dx + dy * dy <= r2 {
+                    self.set_pixel(cx + dx, cy + dy, color)
+                }
+                dx += 1
+            }
+            dy += 1
+        }
+    }
+
+    pub fun draw_line(self, x0: i32, y0: i32, x1: i32, y1: i32, color: u32) {
+        mut dx := x1 - x0
+        when dx < 0 { dx = 0 - dx }
+        mut dy := y1 - y0
+        when dy < 0 { dy = 0 - dy }
+        mut sx: i32 = -1
+        when x0 < x1 { sx = 1 }
+        mut sy: i32 = -1
+        when y0 < y1 { sy = 1 }
+        mut err := dx - dy
+        mut cx := x0
+        mut cy := y0
+        while true {
+            self.set_pixel(cx, cy, color)
+            when cx == x1 && cy == y1 { break }
+            e2 := err * 2
+            when e2 > 0 - dy {
+                err -= dy
+                cx += sx
+            }
+            when e2 < dx {
+                err += dx
+                cy += sy
+            }
+        }
+    }
+
+    fun draw_tri_3d(self, a: Vec3, b: Vec3, c: Vec3, color: u32, cam: &Camera3D, tex: &Texture, use_tex: bool, uv_mode: i32) {
+        when pointer_is_null(self.state) { return }
+        s := self.state
+        w := c_read_i32(s, 8)
+        h := c_read_i32(s, 12)
+        fb := c_read_u64(s, 24)
+        zb := c_read_u64(s, 120)
+
+        va := a.sub(cam.pos.clone()).rotate_y(0.0 - cam.yaw).rotate_x(0.0 - cam.pitch)
+        vb := b.sub(cam.pos.clone()).rotate_y(0.0 - cam.yaw).rotate_x(0.0 - cam.pitch)
+        vc := c.sub(cam.pos.clone()).rotate_y(0.0 - cam.yaw).rotate_x(0.0 - cam.pitch)
+        when va.z <= 0.2 || vb.z <= 0.2 || vc.z <= 0.2 {
+            return
+        }
+
+        // Oswietlenie kierunkowe z normalnej powierzchni
+        e1 := vb.sub(va.clone())
+        e2 := vc.sub(va.clone())
+        nx := e1.y * e2.z - e1.z * e2.y
+        ny := e1.z * e2.x - e1.x * e2.z
+        nz := e1.x * e2.y - e1.y * e2.x
+        nlen := math::sqrt(nx * nx + ny * ny + nz * nz)
+        mut shade := 0.75
+        when nlen > 0.0001 {
+            dot := (nx * 0.4 + ny * 0.8 - nz * 0.5) / nlen
+            shade = 0.45 + 0.55 * math::abs(dot)
+        }
+        lit := Color::shade(color, shade)
+
+        proj := ((h as f64) * 0.5) / math::tan(cam.fov * 0.5)
+        hw := (w as f64) * 0.5
+        hh := (h as f64) * 0.5
+        ax := hw + (va.x * proj) / va.z
+        ay := hh - (va.y * proj) / va.z
+        bx := hw + (vb.x * proj) / vb.z
+        by := hh - (vb.y * proj) / vb.z
+        cx := hw + (vc.x * proj) / vc.z
+        cy := hh - (vc.y * proj) / vc.z
+
+        area := (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        when math::abs(area) < 0.5 {
+            return
+        }
+
+        mut minx := math::floor(math::min(ax, math::min(bx, cx))) as i32
+        mut maxx := math::ceil(math::max(ax, math::max(bx, cx))) as i32
+        mut miny := math::floor(math::min(ay, math::min(by, cy))) as i32
+        mut maxy := math::ceil(math::max(ay, math::max(by, cy))) as i32
+        when minx < 0 { minx = 0 }
+        when miny < 0 { miny = 0 }
+        when maxx >= w { maxx = w - 1 }
+        when maxy >= h { maxy = h - 1 }
+
+        inv_area := 1.0 / area
+        mut py := miny
+        while py <= maxy {
+            fy := (py as f64) + 0.5
+            mut px := minx
+            while px <= maxx {
+                fx := (px as f64) + 0.5
+                w0 := ((cx - bx) * (fy - by) - (cy - by) * (fx - bx)) * inv_area
+                w1 := ((ax - cx) * (fy - cy) - (ay - cy) * (fx - cx)) * inv_area
+                w2 := ((bx - ax) * (fy - ay) - (by - ay) * (fx - ax)) * inv_area
+                when w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                    z := w0 * va.z + w1 * vb.z + w2 * vc.z
+                    z_fixed := (z * 1000.0) as i32
+                    idx := ((py * w + px) as u64) * 4
+                    zslot := (zb + idx) as *i32
+                    when z_fixed < *zslot {
+                        mut out_color := lit
+                        when use_tex && tex.width > 0 && tex.height > 0 {
+                            mut u := w1 + w2
+                            mut v := w2
+                            when uv_mode == 1 {
+                                u = w1
+                                v = w1 + w2
+                            }
+                            tx := (u * ((tex.width - 1) as f64)) as i32
+                            ty := (v * ((tex.height - 1) as f64)) as i32
+                            when tx >= 0 && ty >= 0 && tx < tex.width && ty < tex.height {
+                                tc := tex.pixels[(ty * tex.width + tx) as u64]
+                                when tc != (0 as u32) {
+                                    out_color = Color::shade(tc, shade)
+                                }
+                            }
+                        }
+                        *zslot = z_fixed
+                        fslot := (fb + idx) as *u32
+                        *fslot = out_color
+                    }
+                }
+                px += 1
+            }
+            py += 1
+        }
+    }
+
+    pub fun draw_mesh(self, mesh: &Mesh, pos: Vec3, rot_x: f64, rot_y: f64, cam: &Camera3D) {
+        dummy := Texture { width: 0, height: 0, pixels: Vec<u32>() }
+        for tri in mesh.tris.clone() {
+            ta := tri.a.rotate_x(rot_x).rotate_y(rot_y).add(pos.clone())
+            tb := tri.b.rotate_x(rot_x).rotate_y(rot_y).add(pos.clone())
+            tc := tri.c.rotate_x(rot_x).rotate_y(rot_y).add(pos.clone())
+            self.draw_tri_3d(ta, tb, tc, tri.color, cam, &dummy, false, tri.uv_mode)
+        }
+    }
+
+    pub fun draw_mesh_textured(self, mesh: &Mesh, pos: Vec3, rot_x: f64, rot_y: f64, cam: &Camera3D, tex: &Texture) {
+        for tri in mesh.tris.clone() {
+            ta := tri.a.rotate_x(rot_x).rotate_y(rot_y).add(pos.clone())
+            tb := tri.b.rotate_x(rot_x).rotate_y(rot_y).add(pos.clone())
+            tc := tri.c.rotate_x(rot_x).rotate_y(rot_y).add(pos.clone())
+            self.draw_tri_3d(ta, tb, tc, tri.color, cam, tex, true, tri.uv_mode)
         }
     }
 
