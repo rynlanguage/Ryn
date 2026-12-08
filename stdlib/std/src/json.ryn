@@ -1,0 +1,330 @@
+// Parser i serializator JSON oparty o indeksowana arene (bez rekurencyjnych enumow i bez GC).
+
+pub const KIND_NULL: u32   = 0 as u32
+pub const KIND_BOOL: u32   = 1 as u32
+pub const KIND_NUMBER: u32 = 2 as u32
+pub const KIND_STRING: u32 = 3 as u32
+pub const KIND_ARRAY: u32  = 4 as u32
+pub const KIND_OBJECT: u32 = 5 as u32
+
+pub struct JsonDoc {
+    pub kinds: Vec<u32>,
+    pub bools: Vec<bool>,
+    pub nums: Vec<f64>,
+    pub texts: Vec<String>,
+    pub keys: Vec<Vec<String>>,
+    pub children: Vec<Vec<u64>>,
+    pub root_id: u64,
+}
+
+struct Parser {
+    src: String,
+    at: u64,
+    doc: JsonDoc,
+}
+
+extend Parser {
+    fun skip_ws(mut self) {
+        n := self.src.len()
+        while self.at < n {
+            b := self.src.byte_at(self.at) as u32
+            when b == (32 as u32) || b == (9 as u32) || b == (10 as u32) || b == (13 as u32) {
+                self.at += 1
+            } else {
+                break
+            }
+        }
+    }
+
+    fun push_node(mut self, kind: u32, b: bool, num: f64, text: String) -> u64 {
+        id := self.doc.kinds.len()
+        self.doc.kinds.push(kind)
+        self.doc.bools.push(b)
+        self.doc.nums.push(num)
+        self.doc.texts.push(text)
+        self.doc.keys.push(Vec<String>())
+        self.doc.children.push(Vec<u64>())
+        return id
+    }
+
+    fun parse_string(mut self) -> Result<String, String> {
+        when self.at >= self.src.len() || (self.src.byte_at(self.at) as u32) != (34 as u32) {
+            return Result::Err(String("expected `\"`"))
+        }
+        self.at += 1
+        mut out := String()
+        n := self.src.len()
+        while self.at < n {
+            b := self.src.byte_at(self.at) as u32
+            when b == (34 as u32) {
+                self.at += 1
+                return Result::Ok(out)
+            }
+            when b == (92 as u32) {
+                self.at += 1
+                when self.at >= n {
+                    return Result::Err(String("unterminated escape in JSON string"))
+                }
+                esc := self.src.byte_at(self.at) as u32
+                self.at += 1
+                when esc == (34 as u32) { out.push('"') }
+                else when esc == (92 as u32) { out.push('\\') }
+                else when esc == (47 as u32) { out.push('/') }
+                else when esc == (110 as u32) { out.push('\n') }
+                else when esc == (114 as u32) { out.push('\r') }
+                else when esc == (116 as u32) { out.push('\t') }
+                else { out.push(esc as char) }
+                continue
+            }
+            out.push(b as char)
+            self.at += 1
+        }
+        return Result::Err(String("unterminated JSON string"))
+    }
+
+    fun parse_value(mut self) -> Result<u64, String> {
+        self.skip_ws()
+        n := self.src.len()
+        when self.at >= n {
+            return Result::Err(String("unexpected end of JSON"))
+        }
+        b := self.src.byte_at(self.at) as u32
+        when b == (110 as u32) {
+            when self.at + 4 <= n && self.src.slice(self.at, self.at + 4) == "null" {
+                self.at += 4
+                return Result::Ok(self.push_node(KIND_NULL, false, 0.0, String()))
+            }
+            return Result::Err(String("invalid literal in JSON"))
+        }
+        when b == (116 as u32) {
+            when self.at + 4 <= n && self.src.slice(self.at, self.at + 4) == "true" {
+                self.at += 4
+                return Result::Ok(self.push_node(KIND_BOOL, true, 0.0, String()))
+            }
+            return Result::Err(String("invalid literal in JSON"))
+        }
+        when b == (102 as u32) {
+            when self.at + 5 <= n && self.src.slice(self.at, self.at + 5) == "false" {
+                self.at += 5
+                return Result::Ok(self.push_node(KIND_BOOL, false, 0.0, String()))
+            }
+            return Result::Err(String("invalid literal in JSON"))
+        }
+        when b == (34 as u32) {
+            s := self.parse_string()?
+            return Result::Ok(self.push_node(KIND_STRING, false, 0.0, s))
+        }
+        when b == (91 as u32) {
+            self.at += 1
+            id := self.push_node(KIND_ARRAY, false, 0.0, String())
+            mut items := Vec<u64>()
+            self.skip_ws()
+            when self.at < n && (self.src.byte_at(self.at) as u32) == (93 as u32) {
+                self.at += 1
+                self.doc.children.set(id, items)
+                return Result::Ok(id)
+            }
+            while true {
+                child := self.parse_value()?
+                items.push(child)
+                self.skip_ws()
+                when self.at < n && (self.src.byte_at(self.at) as u32) == (44 as u32) {
+                    self.at += 1
+                    continue
+                }
+                when self.at < n && (self.src.byte_at(self.at) as u32) == (93 as u32) {
+                    self.at += 1
+                    break
+                }
+                return Result::Err(String("expected `,` or `]` in JSON array"))
+            }
+            self.doc.children.set(id, items)
+            return Result::Ok(id)
+        }
+        when b == (123 as u32) {
+            self.at += 1
+            id := self.push_node(KIND_OBJECT, false, 0.0, String())
+            mut obj_keys := Vec<String>()
+            mut obj_vals := Vec<u64>()
+            self.skip_ws()
+            when self.at < n && (self.src.byte_at(self.at) as u32) == (125 as u32) {
+                self.at += 1
+                self.doc.keys.set(id, obj_keys)
+                self.doc.children.set(id, obj_vals)
+                return Result::Ok(id)
+            }
+            while true {
+                self.skip_ws()
+                k := self.parse_string()?
+                self.skip_ws()
+                when self.at >= n || (self.src.byte_at(self.at) as u32) != (58 as u32) {
+                    return Result::Err(String("expected `:` after JSON object key"))
+                }
+                self.at += 1
+                v := self.parse_value()?
+                obj_keys.push(k)
+                obj_vals.push(v)
+                self.skip_ws()
+                when self.at < n && (self.src.byte_at(self.at) as u32) == (44 as u32) {
+                    self.at += 1
+                    continue
+                }
+                when self.at < n && (self.src.byte_at(self.at) as u32) == (125 as u32) {
+                    self.at += 1
+                    break
+                }
+                return Result::Err(String("expected `,` or `}` in JSON object"))
+            }
+            self.doc.keys.set(id, obj_keys)
+            self.doc.children.set(id, obj_vals)
+            return Result::Ok(id)
+        }
+        // Liczba
+        start := self.at
+        while self.at < n {
+            c := self.src.byte_at(self.at) as u32
+            is_num := (c >= (48 as u32) && c <= (57 as u32)) || c == (45 as u32) || c == (43 as u32) || c == (46 as u32) || c == (101 as u32) || c == (69 as u32)
+            when is_num {
+                self.at += 1
+            } else {
+                break
+            }
+        }
+        when self.at == start {
+            return Result::Err(String("unexpected character in JSON"))
+        }
+        raw := self.src.slice(start, self.at)
+        parsed := raw.try_to_f64()
+        when parsed.is_none() {
+            return Result::Err(String("invalid JSON number"))
+        }
+        return Result::Ok(self.push_node(KIND_NUMBER, false, parsed.unwrap(), raw))
+    }
+}
+
+pub fun parse(text: str) -> Result<JsonDoc, String> {
+    mut p := Parser {
+        src: String(text),
+        at: 0,
+        doc: JsonDoc {
+            kinds: Vec<u32>(),
+            bools: Vec<bool>(),
+            nums: Vec<f64>(),
+            texts: Vec<String>(),
+            keys: Vec<Vec<String>>(),
+            children: Vec<Vec<u64>>(),
+            root_id: 0,
+        },
+    }
+    root := p.parse_value()?
+    p.skip_ws()
+    when p.at < p.src.len() {
+        return Result::Err(String("trailing characters after JSON value"))
+    }
+    p.doc.root_id = root
+    return Result::Ok(p.doc)
+}
+
+extend JsonDoc {
+    pub fun root(self) -> u64 => self.root_id
+    pub fun kind(self, id: u64) -> u32 => self.kinds[id]
+
+    pub fun as_bool(self, id: u64) -> Option<bool> {
+        when self.kinds[id] == KIND_BOOL { return Option::Some(self.bools[id]) }
+        return Option::None
+    }
+
+    pub fun as_f64(self, id: u64) -> Option<f64> {
+        when self.kinds[id] == KIND_NUMBER { return Option::Some(self.nums[id]) }
+        return Option::None
+    }
+
+    pub fun as_i64(self, id: u64) -> Option<i64> {
+        when self.kinds[id] == KIND_NUMBER { return Option::Some(self.nums[id] as i64) }
+        return Option::None
+    }
+
+    pub fun as_str(self, id: u64) -> Option<String> {
+        when self.kinds[id] == KIND_STRING { return Option::Some(self.texts[id].clone()) }
+        return Option::None
+    }
+
+    pub fun array_len(self, id: u64) -> u64 {
+        when self.kinds[id] != KIND_ARRAY { return 0 }
+        return self.children[id].len()
+    }
+
+    pub fun array_get(self, id: u64, index: u64) -> Option<u64> {
+        when self.kinds[id] != KIND_ARRAY || index >= self.children[id].len() {
+            return Option::None
+        }
+        return Option::Some(self.children[id][index])
+    }
+
+    pub fun get(self, id: u64, key: str) -> Option<u64> {
+        when self.kinds[id] != KIND_OBJECT { return Option::None }
+        obj_keys := self.keys[id].clone()
+        obj_vals := self.children[id].clone()
+        mut i: u64 = 0
+        while i < obj_keys.len() {
+            when obj_keys[i] == key {
+                return Option::Some(obj_vals[i])
+            }
+            i += 1
+        }
+        return Option::None
+    }
+
+    pub fun stringify(self, id: u64) -> String {
+        k := self.kinds[id]
+        when k == KIND_NULL { return String("null") }
+        when k == KIND_BOOL {
+            when self.bools[id] { return String("true") }
+            return String("false")
+        }
+        when k == KIND_NUMBER { return self.texts[id].clone() }
+        when k == KIND_STRING {
+            mut out := String("\"")
+            s := self.texts[id].clone()
+            mut i: u64 = 0
+            while i < s.len() {
+                c := s.byte_at(i) as u32
+                when c == (34 as u32) { out.append("\\\"") }
+                else when c == (92 as u32) { out.append("\\\\") }
+                else when c == (10 as u32) { out.append("\\n") }
+                else when c == (13 as u32) { out.append("\\r") }
+                else when c == (9 as u32) { out.append("\\t") }
+                else { out.push(c as char) }
+                i += 1
+            }
+            out.push('"')
+            return out
+        }
+        when k == KIND_ARRAY {
+            mut out := String("[")
+            items := self.children[id].clone()
+            mut i: u64 = 0
+            while i < items.len() {
+                when i > 0 { out.push(',') }
+                out.append(self.stringify(items[i]))
+                i += 1
+            }
+            out.push(']')
+            return out
+        }
+        mut out := String("{")
+        obj_keys := self.keys[id].clone()
+        obj_vals := self.children[id].clone()
+        mut i: u64 = 0
+        while i < obj_keys.len() {
+            when i > 0 { out.push(',') }
+            out.push('"')
+            out.append(obj_keys[i].clone())
+            out.append("\":")
+            out.append(self.stringify(obj_vals[i]))
+            i += 1
+        }
+        out.push('}')
+        return out
+    }
+}

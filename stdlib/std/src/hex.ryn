@@ -1,0 +1,58 @@
+// Kodowanie i dekodowanie szesnastkowe (hex).
+
+fun hex_digit(v: u8) -> char {
+    n := v as u32
+    when n < 10 {
+        return (48 + n) as char
+    }
+    return (87 + n) as char
+}
+
+fun hex_val(b: u8) -> i32 {
+    c := b as i32
+    when c >= 48 && c <= 57 { return c - 48 }
+    when c >= 97 && c <= 102 { return c - 87 }
+    when c >= 65 && c <= 70 { return c - 55 }
+    return -1
+}
+
+pub fun encode(bytes: Vec<u8>) -> String {
+    mut out := String()
+    for b in bytes {
+        hi := ((b as u32) >> (4 as u32)) as u8
+        lo := ((b as u32) & (15 as u32)) as u8
+        out.push(hex_digit(hi))
+        out.push(hex_digit(lo))
+    }
+    return out
+}
+
+pub fun encode_str(text: str) -> String {
+    mut out := String()
+    mut i: u64 = 0
+    while i < text.len() {
+        b := text.byte_at(i) as u32
+        out.push(hex_digit((b >> (4 as u32)) as u8))
+        out.push(hex_digit((b & (15 as u32)) as u8))
+        i += 1
+    }
+    return out
+}
+
+pub fun decode(text: str) -> Result<Vec<u8>, String> {
+    when text.len() % 2 != 0 {
+        return Result::Err(String("hex input must have an even length"))
+    }
+    mut out := Vec<u8>()
+    mut i: u64 = 0
+    while i < text.len() {
+        hi := hex_val(text.byte_at(i))
+        lo := hex_val(text.byte_at(i + 1))
+        when hi < 0 || lo < 0 {
+            return Result::Err(String("invalid hex character"))
+        }
+        out.push(((hi << 4) | lo) as u8)
+        i += 2
+    }
+    return Result::Ok(out)
+}

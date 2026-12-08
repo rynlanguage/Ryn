@@ -1,0 +1,87 @@
+// Parser i generator CSV (pola w cudzyslowach, "" jako escape, \r\n i \n).
+
+pub fun parse(text: str) -> Vec<Vec<String>> {
+    mut rows := Vec<Vec<String>>()
+    mut row := Vec<String>()
+    mut cell := String()
+    mut in_quotes := false
+    mut i: u64 = 0
+    n := text.len()
+    while i < n {
+        b := text.byte_at(i) as u32
+        when in_quotes {
+            when b == (34 as u32) {
+                when i + 1 < n && (text.byte_at(i + 1) as u32) == (34 as u32) {
+                    cell.push('"')
+                    i += 2
+                    continue
+                }
+                in_quotes = false
+                i += 1
+                continue
+            }
+            cell.push(b as char)
+            i += 1
+            continue
+        }
+        when b == (34 as u32) && cell.is_empty() {
+            in_quotes = true
+            i += 1
+        } else when b == (44 as u32) {
+            row.push(cell)
+            cell = String()
+            i += 1
+        } else when b == (13 as u32) {
+            i += 1
+        } else when b == (10 as u32) {
+            row.push(cell)
+            rows.push(row)
+            row = Vec<String>()
+            cell = String()
+            i += 1
+        } else {
+            cell.push(b as char)
+            i += 1
+        }
+    }
+    when !cell.is_empty() || !row.is_empty() {
+        row.push(cell)
+        rows.push(row)
+    }
+    return rows
+}
+
+pub fun stringify(rows: Vec<Vec<String>>) -> String {
+    mut out := String()
+    mut r: u64 = 0
+    while r < rows.len() {
+        when r > 0 { out.push('\n') }
+        row := rows[r].clone()
+        mut c: u64 = 0
+        while c < row.len() {
+            when c > 0 { out.push(',') }
+            cell := row[c].clone()
+            needs_quote := cell.contains(",") || cell.contains("\"") || cell.contains("\n")
+            when needs_quote {
+                out.push('"')
+                mut k: u64 = 0
+                while k < cell.len() {
+                    ch := cell.byte_at(k) as u32
+                    when ch == (34 as u32) {
+                        out.push('"')
+                        out.push('"')
+                    } else {
+                        out.push(ch as char)
+                    }
+                    k += 1
+                }
+                out.push('"')
+            } else {
+                out.append(cell)
+            }
+            c += 1
+        }
+        r += 1
+    }
+    return out
+}

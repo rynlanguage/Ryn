@@ -1,0 +1,106 @@
+// Kodowanie i dekodowanie Base64 (RFC 4648).
+
+fun b64_char(idx: u32) -> char {
+    when idx < 26 { return (65 + idx) as char }
+    when idx < 52 { return (71 + idx) as char }
+    when idx < 62 { return (idx - 4) as char }
+    when idx == 62 { return '+' }
+    return '/'
+}
+
+fun b64_val(b: u8) -> i32 {
+    c := b as i32
+    when c >= 65 && c <= 90 { return c - 65 }
+    when c >= 97 && c <= 122 { return c - 71 }
+    when c >= 48 && c <= 57 { return c + 4 }
+    when c == 43 { return 62 }
+    when c == 47 { return 63 }
+    return -1
+}
+
+pub fun encode(bytes: Vec<u8>) -> String {
+    mut out := String()
+    n := bytes.len()
+    mut i: u64 = 0
+    while i < n {
+        b0 := bytes[i] as u32
+        mut b1: u32 = 0
+        mut b2: u32 = 0
+        mut rem: u64 = 1
+        when i + 1 < n {
+            b1 = bytes[i + 1] as u32
+            rem = 2
+        }
+        when i + 2 < n {
+            b2 = bytes[i + 2] as u32
+            rem = 3
+        }
+        triple := (b0 << (16 as u32)) | (b1 << (8 as u32)) | b2
+        out.push(b64_char((triple >> (18 as u32)) & (63 as u32)))
+        out.push(b64_char((triple >> (12 as u32)) & (63 as u32)))
+        when rem >= 2 {
+            out.push(b64_char((triple >> (6 as u32)) & (63 as u32)))
+        } else {
+            out.push('=')
+        }
+        when rem >= 3 {
+            out.push(b64_char(triple & (63 as u32)))
+        } else {
+            out.push('=')
+        }
+        i += 3
+    }
+    return out
+}
+
+pub fun encode_str(text: str) -> String {
+    mut bytes := Vec<u8>()
+    mut i: u64 = 0
+    while i < text.len() {
+        bytes.push(text.byte_at(i))
+        i += 1
+    }
+    return encode(bytes)
+}
+
+pub fun decode(text: str) -> Result<Vec<u8>, String> {
+    n := text.len()
+    when n % 4 != 0 {
+        return Result::Err(String("base64 input length must be a multiple of 4"))
+    }
+    mut out := Vec<u8>()
+    mut i: u64 = 0
+    while i < n {
+        c0 := text.byte_at(i)
+        c1 := text.byte_at(i + 1)
+        c2 := text.byte_at(i + 2)
+        c3 := text.byte_at(i + 3)
+        v0 := b64_val(c0)
+        v1 := b64_val(c1)
+        when v0 < 0 || v1 < 0 {
+            return Result::Err(String("invalid base64 character"))
+        }
+        pad2 := (c2 as u32) == (61 as u32)
+        pad3 := (c3 as u32) == (61 as u32)
+        mut v2: i32 = 0
+        mut v3: i32 = 0
+        when !pad2 {
+            v2 = b64_val(c2)
+            when v2 < 0 { return Result::Err(String("invalid base64 character")) }
+        }
+        when !pad3 {
+            v3 = b64_val(c3)
+            when v3 < 0 { return Result::Err(String("invalid base64 character")) }
+        }
+        triple := ((v0 as u32) << (18 as u32)) | ((v1 as u32) << (12 as u32)) | ((v2 as u32) << (6 as u32)) | (v3 as u32)
+        out.push(((triple >> (16 as u32)) & (255 as u32)) as u8)
+        when !pad2 {
+            out.push(((triple >> (8 as u32)) & (255 as u32)) as u8)
+        }
+        when !pad3 {
+            out.push((triple & (255 as u32)) as u8)
+        }
+        i += 4
+    }
+    return Result::Ok(out)
+}

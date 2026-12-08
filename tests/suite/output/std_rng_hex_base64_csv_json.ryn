@@ -1,0 +1,47 @@
+// test: run
+// out: ok
+// out: 686921
+// out: aGkh
+// out: hi!
+// out: 2
+// out: a,b
+// out: Ryn
+// out: 42
+// out: true
+// out: 2
+
+use std::rng
+use std::hex
+use std::base64
+use std::csv
+use std::json
+
+fun main() {
+    mut r := rng::Rng::new(42 as u64)
+    v := r.range_i32(10, 20)
+    when v >= 10 && v < 20 {
+        echo "ok"
+    }
+
+    echo hex::encode_str("hi!")
+    b64 := base64::encode_str("hi!")
+    echo b64
+    dec := base64::decode(b64).unwrap()
+    mut s := String()
+    for byte in dec {
+        s.push(byte as char)
+    }
+    echo s
+
+    rows := csv::parse("name,val\n\"a,b\",10")
+    echo rows.len()
+    echo rows[1][0]
+
+    doc := json::parse("{\"lang\":\"Ryn\",\"ver\":42,\"ok\":true,\"items\":[1,2]}").unwrap()
+    root := doc.root()
+    echo doc.as_str(doc.get(root, "lang").unwrap()).unwrap()
+    echo doc.as_i64(doc.get(root, "ver").unwrap()).unwrap()
+    echo doc.as_bool(doc.get(root, "ok").unwrap()).unwrap()
+    arr := doc.get(root, "items").unwrap()
+    echo doc.array_len(arr)
+}

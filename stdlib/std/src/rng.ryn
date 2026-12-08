@@ -1,0 +1,52 @@
+// Szybki deterministyczny generator liczb pseudolosowych (xorshift64* / SplitMix64).
+use std::time
+
+pub struct Rng {
+    pub state: u64,
+}
+
+extend Rng {
+    pub fun new(seed: u64) -> Rng {
+        mut s := seed
+        when s == 0 {
+            s = 88172645463325252 as u64
+        }
+        return Rng { state: s }
+    }
+
+    pub fun from_time() -> Rng {
+        t := (time::monotonic() * 1000000000.0) as u64
+        return Rng::new(t ^ (2685821657736338717 as u64))
+    }
+
+    pub fun next_u64(mut self) -> u64 {
+        mut x := self.state
+        x = x ^ (x >> (12 as u32))
+        x = x ^ (x << (25 as u32))
+        x = x ^ (x >> (27 as u32))
+        self.state = x
+        return x * (2685821657736338717 as u64)
+    }
+
+    pub fun next_u32(mut self) -> u32 {
+        return (self.next_u64() >> (32 as u32)) as u32
+    }
+
+    pub fun next_f64(mut self) -> f64 {
+        bits := self.next_u64() >> (11 as u32)
+        return (bits as f64) / 9007199254740992.0
+    }
+
+    pub fun range_i32(mut self, lo: i32, hi: i32) -> i32 {
+        when lo >= hi {
+            return lo
+        }
+        span := (hi - lo) as u64
+        r := (self.next_u64() >> (16 as u32)) % span
+        return lo + (r as i32)
+    }
+
+    pub fun chance(mut self, probability: f64) -> bool {
+        return self.next_f64() < probability
+    }
+}
