@@ -1949,6 +1949,8 @@ extend Parser {
         mut derive_end: u64 = 0
         mut kernel_local: u64 = 0
         mut kernel_start: u64 = 0
+        mut has_test := false
+        mut test_start: u64 = 0
         while self.peek_kind() == lexer::Tk::HASH {
             when self.ident_at(self.at + 2, "drop") {
                 drop_function = self.drop_attribute()?
@@ -1965,6 +1967,10 @@ extend Parser {
             } else when self.ident_at(self.at + 2, "kernel") {
                 kernel_start = self.peek().start
                 kernel_local = self.kernel_attribute()?
+            } else when self.ident_at(self.at + 2, "test") {
+                test_start = self.peek().start
+                self.test_attribute()?
+                has_test = true
             } else {
                 layout_entries := self.repr_c_attribute()?
                 repr_c = true
@@ -1987,6 +1993,9 @@ extend Parser {
         }
         when kernel_local > 0 && kind != lexer::Tk::FUN {
             return Result::Err(kernel_outside_function(kernel_start, self.prev_end()))
+        }
+        when has_test && kind != lexer::Tk::FUN {
+            return Result::Err(lexer::diag("R0014", String("`#[test]` applies only to a `fun` declaration"), test_start, self.prev_end()))
         }
         when kind == lexer::Tk::USE {
             // Imports are visible project-wide, so `pub use` is the same as `use`.
@@ -2661,6 +2670,17 @@ extend Parser {
         self.expect(lexer::Tk::RPAREN, "expected `)` after representation")?
         self.expect(lexer::Tk::RBRACKET, "expected `]` after attribute")?
         return Result::Ok(entries)
+    }
+
+    fun test_attribute(mut self) -> Result<bool, lexer::Diag> {
+        self.expect(lexer::Tk::HASH, "expected `#`")?
+        self.expect(lexer::Tk::LBRACKET, "expected `[` after `#`")?
+        attribute := self.next()
+        when attribute.kind != lexer::Tk::IDENT || self.texts[attribute.text] != "test" {
+            return Result::Err(self.error("expected `test` attribute"))
+        }
+        self.expect(lexer::Tk::RBRACKET, "expected `]` after `#[test]`")?
+        return Result::Ok(true)
     }
 
     fun derive_attribute(mut self) -> Result<Vec<String>, lexer::Diag> {

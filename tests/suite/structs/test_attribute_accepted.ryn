@@ -1,0 +1,13 @@
+// test: run
+// out: 5
+
+fun add(a: i32, b: i32) -> i32 => a + b
+
+#[test]
+fun test_add() {
+    assert(add(2, 3) == 5)
+}
+
+fun main() {
+    echo add(2, 3)
+}

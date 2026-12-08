@@ -23,13 +23,13 @@ use std::process
 use std::system
 
 fun ryn_usage() -> String {
-    return String("usage:\n  ryn new <path>\n  ryn check <file.ryn|project-dir>\n  ryn build <file.ryn|project-dir> [--release] [-o|--output <path>]\n  ryn run <file.ryn|project-dir> [--release] [-o|--output <path>] [-- <program-args...>]\n  ryn bench <file.ryn|project-dir> [--iterations N] [--warmup N] [--compile-runs N] [--json] [--baseline <file>] [--save-baseline <file>] [--threshold PERCENT] [-- <program-args...>]\n  ryn clean <project-dir>\n  ryn fmt [--check] [path...]\n  ryn lock <project-dir>\n  ryn login <token>\n  ryn publish [project-dir]")
+    return String("usage:\n  ryn new <path>\n  ryn check <file.ryn|project-dir>\n  ryn build <file.ryn|project-dir> [--release] [-o|--output <path>]\n  ryn run <file.ryn|project-dir> [--release] [-o|--output <path>] [-- <program-args...>]\n  ryn bench <file.ryn|project-dir> [--iterations N] [--warmup N] [--compile-runs N] [--json] [--baseline <file>] [--save-baseline <file>] [--threshold PERCENT] [-- <program-args...>]\n  ryn clean <project-dir>\n  ryn fmt [--check] [path...]\n  ryn test [path] [--filter <name>]\n  ryn lock <project-dir>\n  ryn login <token>\n  ryn publish [project-dir]")
 }
 
 fun ryn_help() -> String {
     mut text := String("Ryn — Reliable. Fast. Native.\n\n")
     text.append(ryn_usage())
-    text.append("\n\nCommands:\n  new <path>        Create a project with a native Hello World example\n  check <source>    Check a .ryn file or project directory\n  build <source>    Compile a .ryn file or project directory\n  run <source>      Compile and run a .ryn file or project directory\n  update            Install the latest release over this one (runs the installer of the repository; RYN_REPOSITORY and RYN_INSTALL_DIR are honoured)\n  asm <source>      Show the assembly the native backend generates (one function, a summary, or a comparison of two)\n  bench <source>    Compile, then time the program: warmup, median, baseline comparison, JSON\n  lock <project>     Resolve and write ryn.lock for supported dependencies\n  login <token>     Save a pods registry token for publishing\n  publish [project] Check, pack and upload the project to the pods registry\n  clean <project>   Remove the project's build directory\n  fmt [--check] [p] Format .ryn files (or check formatting with --check)\n\nA project directory uses src/main.ryn as its entry point.\nProject outputs go under build/debug or build/release; build/cache is reserved for compiler caches.\nAn i32 result from main becomes the process exit code for run.\nPass program arguments to run after --.\nclean removes only the direct build directory and refuses symbolic links.\n\nAsm options:\n  --function NAME      Only the function called NAME (`main`, `Counter::add`)\n  --summary            One line per function: instructions and bytes\n  --compare A B        Instruction and byte counts of functions A and B, then both listings (scalar against SIMD)\n  --arch ARCH          x86-64 (the listing is x86-64 only; `ryn build --target aarch64-linux` writes ARM64 executables)\n  --target T           linux or windows\n  The backend has a single code generation level, so there is no -O option.\n\nBench options:\n  --iterations N       Timed runs of the program (default 10)\n  --warmup N           Runs before timing starts, not counted (default 2)\n  --compile-runs N     Times the compiler is timed (default 1)\n  --json               Print the report as JSON only\n  --baseline <file>    Compare medians with a saved report; exit 1 on a regression\n  --save-baseline <f>  Write the report as JSON to a file\n  --threshold PERCENT  Slowdown that counts as a regression (default 10)\n  A project directory with a benches/ directory times every .ryn file in it.\n\nOptions:\n  --release            Use the project's release output directory\n  --target aarch64-linux  Build (ryn build only) an ARM64 executable for Linux with the AArch64 backend\n  -o, --output <path>  Set the executable path for build or run\n  -h, --help           Show this help\n  -V, --version        Show compiler version\n")
+    text.append("\n\nCommands:\n  new <path>        Create a project with a native Hello World example\n  check <source>    Check a .ryn file or project directory\n  build <source>    Compile a .ryn file or project directory\n  run <source>      Compile and run a .ryn file or project directory\n  update            Install the latest release over this one (runs the installer of the repository; RYN_REPOSITORY and RYN_INSTALL_DIR are honoured)\n  asm <source>      Show the assembly the native backend generates (one function, a summary, or a comparison of two)\n  bench <source>    Compile, then time the program: warmup, median, baseline comparison, JSON\n  lock <project>     Resolve and write ryn.lock for supported dependencies\n  login <token>     Save a pods registry token for publishing\n  publish [project] Check, pack and upload the project to the pods registry\n  clean <project>   Remove the project's build directory\n  fmt [--check] [p] Format .ryn files (or check formatting with --check)\n  test [p] [--filter] Run #[test] functions in a file or project\n\nA project directory uses src/main.ryn as its entry point.\nProject outputs go under build/debug or build/release; build/cache is reserved for compiler caches.\nAn i32 result from main becomes the process exit code for run.\nPass program arguments to run after --.\nclean removes only the direct build directory and refuses symbolic links.\n\nAsm options:\n  --function NAME      Only the function called NAME (`main`, `Counter::add`)\n  --summary            One line per function: instructions and bytes\n  --compare A B        Instruction and byte counts of functions A and B, then both listings (scalar against SIMD)\n  --arch ARCH          x86-64 (the listing is x86-64 only; `ryn build --target aarch64-linux` writes ARM64 executables)\n  --target T           linux or windows\n  The backend has a single code generation level, so there is no -O option.\n\nBench options:\n  --iterations N       Timed runs of the program (default 10)\n  --warmup N           Runs before timing starts, not counted (default 2)\n  --compile-runs N     Times the compiler is timed (default 1)\n  --json               Print the report as JSON only\n  --baseline <file>    Compare medians with a saved report; exit 1 on a regression\n  --save-baseline <f>  Write the report as JSON to a file\n  --threshold PERCENT  Slowdown that counts as a regression (default 10)\n  A project directory with a benches/ directory times every .ryn file in it.\n\nOptions:\n  --release            Use the project's release output directory\n  --target aarch64-linux  Build (ryn build only) an ARM64 executable for Linux with the AArch64 backend\n  -o, --output <path>  Set the executable path for build or run\n  -h, --help           Show this help\n  -V, --version        Show compiler version\n")
     return text
 }
 
@@ -730,6 +730,9 @@ fun main() -> i32 {
     when command == "fmt" {
         return ryn_fmt()
     }
+    when command == "test" {
+        return ryn_test()
+    }
     when command == "new" || command == "clean" {
         when arg_count() != 2 {
             return ryn_fail(ryn_usage())
@@ -1000,5 +1003,211 @@ fun ryn_fmt() -> i32 {
     when check_only && dirty > 0 {
         return 1
     }
+    return 0
+}
+
+fun extract_test_names(source: String) -> Vec<String> {
+    mut names := Vec<String>()
+    lines := source.split("\n")
+    mut saw_test := false
+    mut i: u64 = 0
+    while i < lines.len() {
+        trimmed := lines[i].trim()
+        when trimmed == "#[test]" {
+            saw_test = true
+            i += 1
+            continue
+        }
+        when saw_test {
+            when trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("#[") {
+                i += 1
+                continue
+            }
+            mut rest := trimmed.clone()
+            when rest.starts_with("pub ") {
+                rest = rest.slice(4, rest.len()).trim()
+            }
+            when rest.starts_with("fun ") {
+                after := rest.slice(4, rest.len()).trim()
+                mut end: u64 = 0
+                while end < after.len() {
+                    b := after.byte_at(end) as u32
+                    is_id := (b >= (65 as u32) && b <= (90 as u32)) || (b >= (97 as u32) && b <= (122 as u32)) || (b >= (48 as u32) && b <= (57 as u32)) || b == (95 as u32)
+                    when is_id {
+                        end += 1
+                    } else {
+                        break
+                    }
+                }
+                when end > 0 {
+                    names.push(after.slice(0, end))
+                }
+            }
+            saw_test = false
+        }
+        i += 1
+    }
+    return names
+}
+
+fun rewrite_user_main(source: String) -> String {
+    mut out := String()
+    lines := source.split("\n")
+    mut i: u64 = 0
+    while i < lines.len() {
+        line := lines[i].clone()
+        trimmed := line.trim()
+        when trimmed.starts_with("fun main(") || trimmed.starts_with("pub fun main(") {
+            mut replaced := String()
+            when trimmed.starts_with("pub ") {
+                replaced.append("pub fun __ryn_user_main(")
+                idx := trimmed.slice(13, trimmed.len())
+                replaced.append(idx)
+            } else {
+                replaced.append("fun __ryn_user_main(")
+                idx := trimmed.slice(9, trimmed.len())
+                replaced.append(idx)
+            }
+            out.append(replaced)
+        } else {
+            out.append(line)
+        }
+        when i + 1 < lines.len() {
+            out.push('\n')
+        }
+        i += 1
+    }
+    return out
+}
+
+fun ryn_test() -> i32 {
+    mut target := String(".")
+    mut filter := String("")
+    n := arg_count()
+    mut i: u32 = 1 as u32
+    while i < n {
+        a := String(arg(i))
+        when a == "--filter" && i + (1 as u32) < n {
+            i += 1 as u32
+            filter = String(arg(i))
+        } else {
+            target = a
+        }
+        i += 1 as u32
+    }
+    when !fs::is_file(target.clone()) && !fs::is_dir(target.clone()) {
+        mut msg := String("test: path not found: ")
+        msg.append(target)
+        return ryn_fail(msg)
+    }
+    mut files := Vec<String>()
+    when fs::is_file(target.clone()) {
+        files.push(target.clone())
+    } else {
+        src_dir := manifest::join_path(target.clone(), String("src"))
+        tests_dir := manifest::join_path(target.clone(), String("tests"))
+        when fs::is_dir(src_dir.clone()) || fs::is_dir(tests_dir.clone()) {
+            when fs::is_dir(src_dir.clone()) {
+                for f in ryn_collect_ryn_files(src_dir) { files.push(f) }
+            }
+            when fs::is_dir(tests_dir.clone()) {
+                for f in ryn_collect_ryn_files(tests_dir) { files.push(f) }
+            }
+        } else {
+            files = ryn_collect_ryn_files(target.clone())
+        }
+    }
+
+    mut packages := Vec<String>()
+    when fs::is_dir(target.clone()) && fs::is_file(manifest::join_path(target.clone(), String("ryn.yaml"))) {
+        packages = ryn_dependencies(target.clone())
+        when packages.len() == 1 {
+            return 1
+        }
+    }
+
+    mut total_passed: u64 = 0
+    mut total_failed: u64 = 0
+    scratch_root := manifest::join_path(env::temp_dir(), String("ryn-test-runner"))
+    made := fs::create_dir_all(scratch_root.clone())
+
+    mut file_idx: u64 = 0
+    for file in files {
+        read := try_read_file(file.clone())
+        when read.is_none() {
+            continue
+        }
+        source := read.unwrap()
+        found := extract_test_names(source.clone())
+        mut selected := Vec<String>()
+        for name in found {
+            when filter.is_empty() || name.contains(filter.clone()) {
+                selected.push(name)
+            }
+        }
+        when selected.is_empty() {
+            continue
+        }
+
+        mut harness := rewrite_user_main(source)
+        harness.append("\n\nfun main() -> i32 {\n    when arg_count() == 0 { return 1 }\n    idx := String(arg(0)).try_to_i32()\n    when idx.is_none() { return 1 }\n    sel := idx.unwrap()\n")
+        mut ti: u64 = 0
+        while ti < selected.len() {
+            harness.append("    when sel == ")
+            harness.append(String(ti))
+            harness.append(" { ")
+            harness.append(selected[ti].clone())
+            harness.append("() return 0 }\n")
+            ti += 1
+        }
+        harness.append("    return 1\n}\n")
+
+        mut src_name := String("harness_")
+        src_name.append(String(file_idx))
+        src_name.append(".ryn")
+        harness_path := manifest::join_path(scratch_root.clone(), src_name)
+        mut exe_name := String("runner_")
+        exe_name.append(String(file_idx))
+        when system::os() == "windows" {
+            exe_name.append(".exe")
+        }
+        exe_path := manifest::join_path(scratch_root.clone(), exe_name)
+        file_idx += 1
+
+        when !fs::write(harness_path.clone(), harness) {
+            return ryn_fail(String("test: failed to write temporary test harness"))
+        }
+        built := ryn_compiler("build", harness_path.clone(), exe_path.clone(), packages.clone(), String(""))
+        when built != 0 {
+            total_failed += selected.len()
+            continue
+        }
+
+        ti = 0
+        while ti < selected.len() {
+            mut run_args := Vec<String>()
+            run_args.push(String(ti))
+            status := run_process_args(exe_path.clone(), run_args)
+            when status == 0 {
+                echo "test {file}::{selected[ti]} ... ok"
+                total_passed += 1
+            } else {
+                echo "test {file}::{selected[ti]} ... FAILED (exit {status})"
+                total_failed += 1
+            }
+            ti += 1
+        }
+    }
+
+    removed := fs::remove_dir_all(scratch_root)
+    when total_passed == 0 && total_failed == 0 {
+        echo "test result: ok. 0 passed; 0 failed"
+        return 0
+    }
+    when total_failed > 0 {
+        echo "test result: FAILED. {total_passed} passed; {total_failed} failed"
+        return 1
+    }
+    echo "test result: ok. {total_passed} passed; 0 failed"
     return 0
 }
