@@ -1,0 +1,22 @@
+// test: run
+// out: line1
+// out:   line2
+// out: a\nb "raw"
+// out: C:\temp\a\b "quoted" #end
+// out: 42
+
+fun main() {
+    block := """
+        line1
+          line2
+        """
+    echo block
+
+    raw1 := r"a\nb "
+    raw2 := r#"C:\temp\a\b "quoted" #end"#
+    echo "{raw1}\"raw\""
+    echo raw2
+
+    r := 42
+    echo r
+}

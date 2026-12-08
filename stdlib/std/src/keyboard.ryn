@@ -109,7 +109,7 @@ pub enum Key {
     RightSuper,
 }
 
-fun key_code(key: Key) -> u32 {
+pub fun key_code(key: Key) -> u32 {
     choose key {
         Key::Unknown => 0 as u32,
         Key::A => 1 as u32,
@@ -234,8 +234,66 @@ pub fun key_released(key: Key) -> bool {
     return __input_key_released(key_code(key))
 }
 
+pub fun key_from_name(name: str) -> Key {
+    when name.len() == 1 {
+        b := name.byte_at(0) as u32
+        when b >= 97 && b <= 122 {
+            return key_from_code(b - 96)
+        }
+        when b >= 65 && b <= 90 {
+            return key_from_code(b - 64)
+        }
+        when b >= 48 && b <= 57 {
+            return key_from_code(b - 21)
+        }
+        when b == 32 { return Key::Space }
+    }
+    when name == "space" || name == "SPACE" { return Key::Space }
+    when name == "enter" || name == "return" || name == "ENTER" { return Key::Enter }
+    when name == "esc" || name == "escape" || name == "ESC" { return Key::Escape }
+    when name == "tab" || name == "TAB" { return Key::Tab }
+    when name == "backspace" { return Key::Backspace }
+    when name == "delete" || name == "del" { return Key::Delete }
+    when name == "up" || name == "UP" { return Key::ArrowUp }
+    when name == "down" || name == "DOWN" { return Key::ArrowDown }
+    when name == "left" || name == "LEFT" { return Key::ArrowLeft }
+    when name == "right" || name == "RIGHT" { return Key::ArrowRight }
+    when name == "shift" || name == "SHIFT" { return Key::Shift }
+    when name == "ctrl" || name == "control" || name == "CTRL" { return Key::Ctrl }
+    when name == "alt" || name == "ALT" { return Key::Alt }
+    when name == "f1" || name == "F1" { return Key::F1 }
+    when name == "f2" || name == "F2" { return Key::F2 }
+    when name == "f3" || name == "F3" { return Key::F3 }
+    when name == "f4" || name == "F4" { return Key::F4 }
+    when name == "f5" || name == "F5" { return Key::F5 }
+    when name == "f6" || name == "F6" { return Key::F6 }
+    when name == "f7" || name == "F7" { return Key::F7 }
+    when name == "f8" || name == "F8" { return Key::F8 }
+    when name == "f9" || name == "F9" { return Key::F9 }
+    when name == "f10" || name == "F10" { return Key::F10 }
+    when name == "f11" || name == "F11" { return Key::F11 }
+    when name == "f12" || name == "F12" { return Key::F12 }
+    return Key::Unknown
+}
+
+pub fun input(name: str) -> bool => key_down(key_from_name(name))
+
+pub fun input_pressed(name: str) -> bool => key_pressed(key_from_name(name))
+
+pub fun input_released(name: str) -> bool => key_released(key_from_name(name))
+
+pub fun axis(neg: str, pos: str) -> f64 {
+    mut v := 0.0
+    when input(neg) { v -= 1.0 }
+    when input(pos) { v += 1.0 }
+    return v
+}
+
 pub fun read_key() -> Key {
-    code := __input_read_key()
+    return key_from_code(__input_read_key())
+}
+
+pub fun key_from_code(code: u32) -> Key {
     when code == 1 { return Key::A }
     when code == 2 { return Key::B }
     when code == 3 { return Key::C }

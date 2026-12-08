@@ -1,0 +1,74 @@
+// Deterministyczne funkcje haszujące i szum proceduralny 2D/3D (CPU).
+
+pub fun hash2d(x: i32, z: i32, seed: u32) -> u32 {
+    mut h: u32 = seed ^ ((x as u32) * (374761393 as u32)) ^ ((z as u32) * (668265263 as u32))
+    h = (h ^ (h >> (13 as u32))) * (1274126177 as u32)
+    h = h ^ (h >> (16 as u32))
+    return h
+}
+
+pub fun hash3d(x: i32, y: i32, z: i32, seed: u32) -> u32 {
+    mut h: u32 = seed ^ ((x as u32) * (374761393 as u32)) ^ ((y as u32) * (668265263 as u32)) ^ ((z as u32) * (2147483647 as u32))
+    h = (h ^ (h >> (13 as u32))) * (1274126177 as u32)
+    h = h ^ (h >> (16 as u32))
+    return h
+}
+
+pub fun hash2d_f32(x: i32, z: i32, seed: u32) -> f32 {
+    return ((hash2d(x, z, seed) >> (8 as u32)) as f32) / (16777216.0 as f32)
+}
+
+pub fun hash2d_f64(x: i32, z: i32, seed: u32) -> f64 {
+    return (hash2d(x, z, seed) as f64) / 4294967296.0
+}
+
+fun floor_i32(v: f64) -> i32 {
+    i := v as i32
+    when (i as f64) > v {
+        return i - 1
+    }
+    return i
+}
+
+fun smoothstep(t: f64) -> f64 {
+    return t * t * (3.0 - 2.0 * t)
+}
+
+fun lerp(a: f64, b: f64, t: f64) -> f64 {
+    return a + (b - a) * t
+}
+
+pub fun value_noise2d(x: f64, z: f64, seed: u32) -> f64 {
+    ix := floor_i32(x)
+    iz := floor_i32(z)
+    fx := smoothstep(x - (ix as f64))
+    fz := smoothstep(z - (iz as f64))
+
+    v00 := hash2d_f64(ix, iz, seed)
+    v10 := hash2d_f64(ix + 1, iz, seed)
+    v01 := hash2d_f64(ix, iz + 1, seed)
+    v11 := hash2d_f64(ix + 1, iz + 1, seed)
+
+    nx0 := lerp(v00, v10, fx)
+    nx1 := lerp(v01, v11, fx)
+    return lerp(nx0, nx1, fz)
+}
+
+pub fun fbm2d(x: f64, z: f64, seed: u32, octaves: i32) -> f64 {
+    mut sum := 0.0
+    mut amp := 0.5
+    mut freq := 1.0
+    mut norm := 0.0
+    mut i: i32 = 0
+    while i < octaves {
+        sum += value_noise2d(x * freq, z * freq, seed + (i as u32) * (1013904223 as u32)) * amp
+        norm += amp
+        amp *= 0.5
+        freq *= 2.0
+        i += 1
+    }
+    when norm <= 0.0 {
+        return 0.0
+    }
+    return sum / norm
+}

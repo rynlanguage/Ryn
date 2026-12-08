@@ -1,0 +1,12 @@
+// test: run
+// out: true
+// out: true
+// out: false
+
+use std::keyboard
+
+fun main() {
+    echo keyboard::key_code(keyboard::key_from_name("w")) == keyboard::key_code(keyboard::Key::W)
+    echo keyboard::key_code(keyboard::key_from_name("space")) == keyboard::key_code(keyboard::Key::Space)
+    echo keyboard::input("w")
+}

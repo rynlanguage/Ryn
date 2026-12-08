@@ -50,3 +50,17 @@ extend Rng {
         return self.next_f64() < probability
     }
 }
+
+pub fun hash2d(x: i32, z: i32, seed: u32) -> u32 {
+    mut h: u32 = seed ^ ((x as u32) * (374761393 as u32)) ^ ((z as u32) * (668265263 as u32))
+    h = (h ^ (h >> (13 as u32))) * (1274126177 as u32)
+    h = h ^ (h >> (16 as u32))
+    return h
+}
+
+pub fun hash3d(x: i32, y: i32, z: i32, seed: u32) -> u32 {
+    mut h: u32 = seed ^ ((x as u32) * (374761393 as u32)) ^ ((y as u32) * (668265263 as u32)) ^ ((z as u32) * (2147483647 as u32))
+    h = (h ^ (h >> (13 as u32))) * (1274126177 as u32)
+    h = h ^ (h >> (16 as u32))
+    return h
+}

@@ -1,0 +1,23 @@
+// test: run
+// out: true
+// out: true
+// out: true
+// out: true
+
+use std::{noise, rng}
+
+fun main() {
+    a := noise::hash2d(10, 20, 12345 as u32)
+    b := noise::hash2d(10, 20, 12345 as u32)
+    c := noise::hash2d(11, 20, 12345 as u32)
+    echo a == b && a != c
+
+    d := rng::hash2d(10, 20, 12345 as u32)
+    echo a == d
+
+    v := noise::value_noise2d(1.25, 3.75, 42 as u32)
+    echo v >= 0.0 && v <= 1.0
+
+    f := noise::fbm2d(2.5, 4.5, 42 as u32, 4)
+    echo f >= 0.0 && f <= 1.0
+}

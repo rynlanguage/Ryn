@@ -5239,7 +5239,7 @@ extend Lowering {
             ast::ExprTree::FloatLit(bits, span) => self.float_literal(bits, expected),
             ast::ExprTree::CharLit(value, span) => self.character_literal(value, expected),
             ast::ExprTree::BitNotE(value, span) => self.bit_not(value, span, expected),
-            ast::ExprTree::StrLit(text, span) => self.string_expression(text, span),
+            ast::ExprTree::StrLit(text, span) => self.string_expression(text, expected, span),
             ast::ExprTree::NameRef(name, span) => self.name_with(name, span, expected),
             ast::ExprTree::BinaryE(op, left, right, span) => self.binary(op, left, right, expected, span),
             ast::ExprTree::BoolLit(value, span) => self.boolean_literal(value, expected),
@@ -5373,13 +5373,21 @@ extend Lowering {
     // A string literal. One with `{name}` or `{value.field}` where every name is a variable in scope is built at run time: a
     // `String` made of its pieces, the variables converted as `String(value)` does (`bool` as `true` or `false`). Any
     // other literal, braces included, is the `str` it was.
-    fun string_expression(mut self, text: String, span: ast::Span) -> Result<Lowered, String> {
+    fun string_expression(mut self, text: String, expected: String, span: ast::Span) -> Result<Lowered, String> {
         when text.find("{").is_none() {
-            return self.string_literal(text)
+            lit := self.string_literal(text)?
+            when expected == "OwnedString" {
+                return Result::Ok(Lowered { text: join(words5(String("Call"), String("String"), String("New"), String("1"), join(words2(lit.text, String("OwnedString"))))), ty: String("OwnedString") })
+            }
+            return Result::Ok(lit)
         }
         built := self.interpolation(text.clone(), span)
         when built.is_none() {
-            return self.string_literal(text)
+            lit := self.string_literal(text)?
+            when expected == "OwnedString" {
+                return Result::Ok(Lowered { text: join(words5(String("Call"), String("String"), String("New"), String("1"), join(words2(lit.text, String("OwnedString"))))), ty: String("OwnedString") })
+            }
+            return Result::Ok(lit)
         }
         return self.expression(built.unwrap(), String(""))
     }
@@ -7734,6 +7742,39 @@ fun redeclared_let(name: String, start: u64, end: u64) -> String {
         mut declared := String("")
         when annotation.is_some() {
             declared = self.annotation(annotation.unwrap())?
+        }
+        declared_vec_elem := vec_element_of(declared.clone())
+        when declared_vec_elem.is_some() {
+            is_arr := choose self.program.exprs[value] {
+                ast::ExprTree::ArrayE(elements, arr_span) => true,
+                _ => false,
+            }
+            when is_arr {
+                arr_elems := choose self.program.exprs[value] {
+                    ast::ExprTree::ArrayE(elements, arr_span) => elements,
+                    _ => Vec<u64>(),
+                }
+                elem_ty := declared_vec_elem.unwrap()
+                mut bound := name.clone()
+                when name == "_" {
+                    bound = String(" discard")
+                }
+                slot := self.allocate(declared.clone())?
+                self.forget_moved(bound.clone())
+                self.declare(Local { name: bound.clone(), slot: slot, ty: declared.clone(), mutable: mutable })
+                vec_init := join(words5(String("Call"), String("Vec"), String("New"), elem_ty.clone(), join(words2(String("0"), declared.clone()))))
+                self.statements.push(join(words6(String("Let"), num(slot), declared.clone(), vec_init, num(span.start), num(span.end))))
+                for el in arr_elems {
+                    item := self.moved_expression(el, elem_ty.clone())?
+                    when item.ty != elem_ty {
+                        return Result::Err(unsupported("array element type"))
+                    }
+                    recv_text := join(words5(String("Local"), num(slot), declared.clone(), num(span.start), num(span.end)))
+                    push_text := join(words6(String("Vec"), String("Push"), elem_ty.clone(), String("2"), recv_text, item.text))
+                    self.statements.push(join(words2(String("CallStatement"), push_text)))
+                }
+                return Result::Ok(false)
+            }
         }
         lowered_value := self.moved_expression(value, declared.clone())
         when lowered_value.is_err() {

@@ -4,6 +4,20 @@ All notable changes to Ryn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses a `0.x` version
 sequence: minor releases may change language details while the compiler is pre-1.0.
 
+## [0.1.17] — 2026-12-08 — Multiline & raw strings, Luau ergonomics, std::noise & keyboard input names
+
+- Lexer & string literals (`selfhost/src/frontend/lexer.ryn`):
+  - Triple-quoted multiline strings `"""..."""` with automatic indentation dedent.
+  - Raw string literals `r"..."` and `r#"..."#`.
+- Lowering & Luau-style ergonomics (`selfhost/src/middle/lower.ryn`):
+  - Automatic promotion of string literals `"..."` to `String` (`OwnedString`) when `String` is expected (function arguments, struct fields, `return`, `let`, `Vec<String>`).
+  - Vector literal initialization `[a, b, c]` and `[]` when `Vec<T>` is declared.
+- Standard library (`stdlib/std/src/noise.ryn`, `stdlib/std/src/rng.ryn`, `stdlib/std/src/keyboard.ryn`):
+  - Added `std::noise` (`hash2d`, `hash3d`, `hash2d_f32`, `hash2d_f64`, `value_noise2d`, `fbm2d`) and `rng::hash2d` / `rng::hash3d`.
+  - Added `keyboard::input(name)`, `keyboard::input_pressed(name)`, `keyboard::input_released(name)`, `keyboard::axis(neg, pos)`, `keyboard::key_from_name(name)`, and public `key_code` / `key_from_code`.
+- Tests:
+  - Added `multiline_and_raw_strings.ryn`, `noise_hash2d.ryn`, `luau_ergonomics.ryn`, and `keyboard_input_names.ryn` in `tests/suite/sugar/`.
+
 ## [0.1.16] — 2026-12-08 — Ergonomics & syntactic sugar
 
 - Imports (`selfhost/src/frontend/parser.ryn`, `selfhost/src/rync.ryn`):

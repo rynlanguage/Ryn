@@ -1,0 +1,34 @@
+// test: run
+// out: Ada
+// out: Hello, Bob
+// out: 3 30
+// out: 0
+// out: 2 Ada Bob
+// out: 14 7
+
+struct User {
+    name: String,
+}
+
+fun greet(name: String) -> String => "Hello, {name}"
+
+fun double(x: i32) -> i32 => x * 2
+
+fun add(a: i32, b: i32) -> i32 { a + b }
+
+fun main() {
+    u := User { name: "Ada" }
+    echo u.name
+    echo greet("Bob")
+
+    nums: Vec<i32> = [10, 20, 30]
+    echo "{nums.len()} {nums[2]}"
+
+    empty: Vec<i32> = []
+    echo empty.len()
+
+    names: Vec<String> = ["Ada", "Bob"]
+    echo "{names.len()} {names[0]} {names[1]}"
+
+    echo "{double(7)} {add(3, 4)}"
+}
