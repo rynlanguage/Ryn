@@ -1,0 +1,300 @@
+// Proste okno 2D i tekstury (Win32 GDI StretchDIBits na Windows).
+
+pub struct Texture {
+    pub width: i32,
+    pub height: i32,
+    pub pixels: Vec<u32>,
+}
+
+extend Texture {
+    pub fun new(width: i32, height: i32) -> Texture {
+        mut pixels := Vec<u32>()
+        total := (width * height) as u64
+        mut i: u64 = 0
+        while i < total {
+            pixels.push(0 as u32)
+            i += 1
+        }
+        return Texture { width: width, height: height, pixels: pixels }
+    }
+
+    pub fun set_pixel(mut self, x: i32, y: i32, color: u32) {
+        when x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return
+        }
+        idx := (y * self.width + x) as u64
+        self.pixels.set(idx, color)
+    }
+
+    pub fun fill_rect(mut self, rx: i32, ry: i32, rw: i32, rh: i32, color: u32) {
+        mut y: i32 = 0
+        while y < rh {
+            mut x: i32 = 0
+            while x < rw {
+                self.set_pixel(rx + x, ry + y, color)
+                x += 1
+            }
+            y += 1
+        }
+    }
+}
+
+#[drop(release_canvas)]
+pub struct Canvas {
+    pub state: *u8,
+}
+
+fun canvas_free_ptr(ptr: *u8) {
+    when pointer_is_null(ptr) { return }
+    ucrt := load_library("ucrtbase.dll")
+    when !pointer_is_null(ucrt) {
+        fn_free := load_symbol(ucrt, "free") as extern "C" fun(*u8)
+        fn_free(ptr)
+        unload_library(ucrt)
+    }
+}
+
+fun canvas_alloc_zero(size: u64) -> *u8 {
+    ucrt := load_library("ucrtbase.dll")
+    when pointer_is_null(ucrt) { return 0 as *u8 }
+    fn_calloc := load_symbol(ucrt, "calloc") as extern "C" fun(u64, u64) -> *u8
+    ptr := fn_calloc(1 as u64, size)
+    unload_library(ucrt)
+    return ptr
+}
+
+fun c_u16(p: *u8, off: u64, v: u16) {
+    slot := (p as u64 + off) as *u16
+    *slot = v
+}
+
+fun c_u32(p: *u8, off: u64, v: u32) {
+    slot := (p as u64 + off) as *u32
+    *slot = v
+}
+
+fun c_i32(p: *u8, off: u64, v: i32) {
+    slot := (p as u64 + off) as *i32
+    *slot = v
+}
+
+fun c_u64(p: *u8, off: u64, v: u64) {
+    slot := (p as u64 + off) as *u64
+    *slot = v
+}
+
+fun c_read_u64(p: *u8, off: u64) -> u64 {
+    slot := (p as u64 + off) as *u64
+    return *slot
+}
+
+fun c_read_i32(p: *u8, off: u64) -> i32 {
+    slot := (p as u64 + off) as *i32
+    return *slot
+}
+
+fun c_text(text: str) -> *u8 {
+    buf := canvas_alloc_zero(text.len() + 1)
+    when pointer_is_null(buf) { return buf }
+    mut i: u64 = 0
+    while i < text.len() {
+        slot := (buf as u64 + i) as *u8
+        *slot = text.byte_at(i)
+        i += 1
+    }
+    return buf
+}
+
+fun release_canvas(canvas: Canvas) {
+    when pointer_is_null(canvas.state) { return }
+    s := canvas.state
+    fb := c_read_u64(s, 24) as *u8
+    bmi := c_read_u64(s, 32) as *u8
+    msg := c_read_u64(s, 40) as *u8
+    user32 := c_read_u64(s, 48) as *u8
+    gdi32 := c_read_u64(s, 56) as *u8
+    canvas_free_ptr(fb)
+    canvas_free_ptr(bmi)
+    canvas_free_ptr(msg)
+    when !pointer_is_null(gdi32) { unload_library(gdi32) }
+    when !pointer_is_null(user32) { unload_library(user32) }
+    canvas_free_ptr(s)
+}
+
+extend Canvas {
+    // Otwiera okno o rozmiarze `width * scale` x `height * scale` z wewnetrznym buforem `width` x `height`.
+    pub fun open(title: str, width: i32, height: i32, scale: i32) -> Canvas {
+        user32 := load_library("user32.dll")
+        gdi32 := load_library("gdi32.dll")
+        k32 := load_library("kernel32.dll")
+        when pointer_is_null(user32) || pointer_is_null(gdi32) || pointer_is_null(k32) {
+            return Canvas { state: 0 as *u8 }
+        }
+        get_mod := load_symbol(k32, "GetModuleHandleA") as extern "C" fun(*u8) -> *u8
+        hinst := get_mod(0 as *u8)
+        unload_library(k32)
+
+        reg_cls := load_symbol(user32, "RegisterClassExA") as extern "C" fun(*u8) -> u16
+        create_win := load_symbol(user32, "CreateWindowExA") as extern "C" fun(u32, *u8, *u8, u32, i32, i32, i32, i32, *u8, *u8, *u8, *u8) -> *u8
+        def_proc := load_symbol(user32, "DefWindowProcA")
+        load_cursor := load_symbol(user32, "LoadCursorA") as extern "C" fun(*u8, *u8) -> *u8
+        show_win := load_symbol(user32, "ShowWindow") as extern "C" fun(*u8, i32) -> i32
+
+        cls_name := c_text("RynCanvasClass")
+        win_title := c_text(title)
+        wc := canvas_alloc_zero(80 as u64)
+        c_u32(wc, 0, 80 as u32)
+        c_u32(wc, 4, 3 as u32)
+        c_u64(wc, 8, def_proc as u64)
+        c_u64(wc, 24, hinst as u64)
+        c_u64(wc, 40, load_cursor(0 as *u8, 32512 as u64 as *u8) as u64)
+        c_u64(wc, 64, cls_name as u64)
+        reg_cls(wc)
+
+        win_w := width * scale
+        win_h := height * scale
+        hwnd := create_win(
+            0 as u32,
+            cls_name,
+            win_title,
+            282001408 as u32,
+            100,
+            100,
+            win_w + 16,
+            win_h + 39,
+            0 as *u8,
+            0 as *u8,
+            hinst,
+            0 as *u8
+        )
+        canvas_free_ptr(wc)
+        canvas_free_ptr(cls_name)
+        canvas_free_ptr(win_title)
+        when pointer_is_null(hwnd) {
+            unload_library(gdi32)
+            unload_library(user32)
+            return Canvas { state: 0 as *u8 }
+        }
+        show_win(hwnd, 5)
+
+        bmi := canvas_alloc_zero(44 as u64)
+        c_u32(bmi, 0, 40 as u32)
+        c_i32(bmi, 4, width)
+        c_i32(bmi, 8, 0 - height)
+        c_u16(bmi, 12, 1 as u16)
+        c_u16(bmi, 14, 32 as u16)
+
+        fb := canvas_alloc_zero(((width * height) as u64) * 4)
+        msg := canvas_alloc_zero(64 as u64)
+
+        // state layout (120 bytes):
+        // 0: hwnd, 8: width/height, 16: win_w/win_h, 24: fb, 32: bmi, 40: msg, 48: user32, 56: gdi32
+        // 64: is_win, 72: peek_msg, 80: trans_msg, 88: disp_msg, 96: get_dc, 104: rel_dc, 112: stretch_di
+        s := canvas_alloc_zero(120 as u64)
+        c_u64(s, 0, hwnd as u64)
+        c_i32(s, 8, width)
+        c_i32(s, 12, height)
+        c_i32(s, 16, win_w)
+        c_i32(s, 20, win_h)
+        c_u64(s, 24, fb as u64)
+        c_u64(s, 32, bmi as u64)
+        c_u64(s, 40, msg as u64)
+        c_u64(s, 48, user32 as u64)
+        c_u64(s, 56, gdi32 as u64)
+        c_u64(s, 64, load_symbol(user32, "IsWindow") as u64)
+        c_u64(s, 72, load_symbol(user32, "PeekMessageA") as u64)
+        c_u64(s, 80, load_symbol(user32, "TranslateMessage") as u64)
+        c_u64(s, 88, load_symbol(user32, "DispatchMessageA") as u64)
+        c_u64(s, 96, load_symbol(user32, "GetDC") as u64)
+        c_u64(s, 104, load_symbol(user32, "ReleaseDC") as u64)
+        c_u64(s, 112, load_symbol(gdi32, "StretchDIBits") as u64)
+        return Canvas { state: s }
+    }
+
+    pub fun is_open(self) -> bool {
+        when pointer_is_null(self.state) { return false }
+        s := self.state
+        msg := c_read_u64(s, 40) as *u8
+        peek_msg := c_read_u64(s, 72) as *u8 as extern "C" fun(*u8, *u8, u32, u32, u32) -> i32
+        trans_msg := c_read_u64(s, 80) as *u8 as extern "C" fun(*u8) -> i32
+        disp_msg := c_read_u64(s, 88) as *u8 as extern "C" fun(*u8) -> i64
+        while peek_msg(msg, 0 as *u8, 0 as u32, 0 as u32, 1 as u32) != 0 {
+            trans_msg(msg)
+            disp_msg(msg)
+        }
+        hwnd := c_read_u64(s, 0) as *u8
+        is_win := c_read_u64(s, 64) as *u8 as extern "C" fun(*u8) -> i32
+        return is_win(hwnd) != 0
+    }
+
+    pub fun clear(self, color: u32) {
+        when pointer_is_null(self.state) { return }
+        s := self.state
+        w := c_read_i32(s, 8)
+        h := c_read_i32(s, 12)
+        fb := c_read_u64(s, 24)
+        total := (w * h) as u64
+        mut i: u64 = 0
+        while i < total {
+            slot := (fb + i * 4) as *u32
+            *slot = color
+            i += 1
+        }
+    }
+
+    pub fun set_pixel(self, x: i32, y: i32, color: u32) {
+        when pointer_is_null(self.state) { return }
+        s := self.state
+        w := c_read_i32(s, 8)
+        h := c_read_i32(s, 12)
+        when x < 0 || y < 0 || x >= w || y >= h { return }
+        fb := c_read_u64(s, 24)
+        slot := (fb + ((y * w + x) as u64) * 4) as *u32
+        *slot = color
+    }
+
+    pub fun fill_rect(self, rx: i32, ry: i32, rw: i32, rh: i32, color: u32) {
+        mut y: i32 = 0
+        while y < rh {
+            mut x: i32 = 0
+            while x < rw {
+                self.set_pixel(rx + x, ry + y, color)
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    pub fun draw_texture(self, tex: &Texture, dx: i32, dy: i32) {
+        mut ty: i32 = 0
+        while ty < tex.height {
+            mut tx: i32 = 0
+            while tx < tex.width {
+                c := tex.pixels[(ty * tex.width + tx) as u64]
+                when c != (0 as u32) {
+                    self.set_pixel(dx + tx, dy + ty, c)
+                }
+                tx += 1
+            }
+            ty += 1
+        }
+    }
+
+    pub fun present(self) {
+        when pointer_is_null(self.state) { return }
+        s := self.state
+        hwnd := c_read_u64(s, 0) as *u8
+        w := c_read_i32(s, 8)
+        h := c_read_i32(s, 12)
+        win_w := c_read_i32(s, 16)
+        win_h := c_read_i32(s, 20)
+        fb := c_read_u64(s, 24) as *u8
+        bmi := c_read_u64(s, 32) as *u8
+        get_dc := c_read_u64(s, 96) as *u8 as extern "C" fun(*u8) -> *u8
+        rel_dc := c_read_u64(s, 104) as *u8 as extern "C" fun(*u8, *u8) -> i32
+        stretch_di := c_read_u64(s, 112) as *u8 as extern "C" fun(*u8, i32, i32, i32, i32, i32, i32, i32, i32, *u8, *u8, u32, u32) -> i32
+        hdc := get_dc(hwnd)
+        stretch_di(hdc, 0, 0, win_w, win_h, 0, 0, w, h, fb, bmi, 0 as u32, 13369376 as u32)
+        rel_dc(hwnd, hdc)
+    }
+}

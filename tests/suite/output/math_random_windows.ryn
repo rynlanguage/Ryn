@@ -1,0 +1,11 @@
+// test: run
+// out: ok
+
+use std::math
+
+fun main() {
+    r := math::random()
+    when r >= 0.0 && r < 1.0 {
+        echo "ok"
+    }
+}

@@ -972,6 +972,30 @@ pub fun __rt_system_local_drop(key: *u8) {
     }
 }
 
+extern "C" fun rand_s(out: *u8) -> i32;
+
+fun win_random_bits() -> u64 {
+    box := zeroed(8)
+    when box == null { return 0 }
+    rand_s(box)
+    lo := word32_at(box, 0) as u64
+    rand_s(box)
+    hi := word32_at(box, 0) as u64
+    free(box)
+    return ((hi << 32) | lo) >> (11 as u32)
+}
+
+pub fun __rt_system_random() -> f64 {
+    return (win_random_bits() as f64) / 9007199254740992.0
+}
+
+pub fun __rt_system_random_range(low: f64, high: f64) -> f64 {
+    when low >= high {
+        return low
+    }
+    return low + __rt_system_random() * (high - low)
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Winsock2 networking (std::net)
 

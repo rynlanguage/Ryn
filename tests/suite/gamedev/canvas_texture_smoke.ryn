@@ -1,0 +1,13 @@
+// test: run
+// target: windows
+// out: ok
+
+use std::canvas
+
+fun main() {
+    mut tex := canvas::Texture::new(4, 4)
+    tex.fill_rect(1, 1, 2, 2, 16777215 as u32)
+    when tex.pixels[5] == (16777215 as u32) {
+        echo "ok"
+    }
+}
