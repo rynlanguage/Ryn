@@ -1,0 +1,169 @@
+// Oficjalny formater kodu zrodlowego Ryn (`ryn fmt [--check] [path...]`).
+// Zachowuje wszystkie komentarze, literały znakowe i napisy, normalizuje wciecia (4 spacje),
+// koncowki linii, puste linie i spacje przy nawiasach.
+
+fun is_space_byte(b: u32) -> bool {
+    return b == (32 as u32) || b == (9 as u32)
+}
+
+fun trim_line_right(line: String) -> String {
+    mut end := line.len()
+    while end > 0 {
+        b := line.byte_at(end - 1) as u32
+        when b == (32 as u32) || b == (9 as u32) || b == (13 as u32) {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    return line.slice(0, end)
+}
+
+fun trim_line_left(line: String) -> String {
+    mut start: u64 = 0
+    n := line.len()
+    while start < n && is_space_byte(line.byte_at(start) as u32) {
+        start += 1
+    }
+    return line.slice(start, n)
+}
+
+fun starts_with_closing(trimmed: String) -> u64 {
+    mut count: u64 = 0
+    mut i: u64 = 0
+    n := trimmed.len()
+    while i < n {
+        b := trimmed.byte_at(i) as u32
+        when b == (125 as u32) || b == (41 as u32) || b == (93 as u32) {
+            count += 1
+            i += 1
+        } else {
+            break
+        }
+    }
+    return count
+}
+
+pub fun format_source(source: String) -> String {
+    raw_lines := source.split("\n")
+    mut out := String()
+    mut indent: i32 = 0
+    mut block_comment_depth: i32 = 0
+    mut blank_run: u64 = 0
+    mut line_idx: u64 = 0
+
+    while line_idx < raw_lines.len() {
+        trimmed := trim_line_left(trim_line_right(raw_lines[line_idx].clone()))
+        line_idx += 1
+
+        when trimmed.is_empty() {
+            when !out.is_empty() && blank_run == 0 {
+                out.push('\n')
+                blank_run += 1
+            }
+            continue
+        }
+        blank_run = 0
+
+        mut line_indent := indent
+        when block_comment_depth == 0 {
+            lead_closes := starts_with_closing(trimmed.clone()) as i32
+            line_indent = indent - lead_closes
+            when line_indent < 0 {
+                line_indent = 0
+            }
+        }
+
+        mut k: i32 = 0
+        while k < line_indent {
+            out.append("    ")
+            k += 1
+        }
+        out.append(trimmed.clone())
+        out.push('\n')
+
+        // Skanuj linie pod katem nawiasow {, (, [ oraz }, ), ] poza stringami/charami/komentarzami.
+        mut i: u64 = 0
+        n := trimmed.len()
+        mut in_string := false
+        mut in_char := false
+        while i < n {
+            b := trimmed.byte_at(i) as u32
+            mut next_b: u32 = 0 as u32
+            when i + 1 < n {
+                next_b = trimmed.byte_at(i + 1) as u32
+            }
+
+            when block_comment_depth > 0 {
+                when b == (47 as u32) && next_b == (42 as u32) {
+                    block_comment_depth += 1
+                    i += 2
+                } else when b == (42 as u32) && next_b == (47 as u32) {
+                    block_comment_depth -= 1
+                    i += 2
+                } else {
+                    i += 1
+                }
+                continue
+            }
+
+            when in_string {
+                when b == (92 as u32) && i + 1 < n {
+                    i += 2
+                } else when b == (34 as u32) {
+                    in_string = false
+                    i += 1
+                } else {
+                    i += 1
+                }
+                continue
+            }
+
+            when in_char {
+                when b == (92 as u32) && i + 1 < n {
+                    i += 2
+                } else when b == (39 as u32) {
+                    in_char = false
+                    i += 1
+                } else {
+                    i += 1
+                }
+                continue
+            }
+
+            when b == (47 as u32) && next_b == (47 as u32) {
+                break
+            }
+            when b == (47 as u32) && next_b == (42 as u32) {
+                block_comment_depth += 1
+                i += 2
+                continue
+            }
+            when b == (34 as u32) {
+                in_string = true
+                i += 1
+                continue
+            }
+            when b == (39 as u32) {
+                in_char = true
+                i += 1
+                continue
+            }
+            when b == (123 as u32) || b == (40 as u32) || b == (91 as u32) {
+                indent += 1
+            } else when b == (125 as u32) || b == (41 as u32) || b == (93 as u32) {
+                indent -= 1
+                when indent < 0 {
+                    indent = 0
+                }
+            }
+            i += 1
+        }
+    }
+
+    // Usun nadmiarowa pusta linie przed EOF (zostaw dokladnie jeden '\n').
+    while out.len() >= 2 && out.byte_at(out.len() - 1) == (10 as u8) && out.byte_at(out.len() - 2) == (10 as u8) {
+        out = out.slice(0, out.len() - 1)
+    }
+    return out
+}

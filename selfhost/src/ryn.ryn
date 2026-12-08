@@ -15,6 +15,7 @@
 use driver::bench
 use driver::manifest
 use driver::pkg
+use driver::fmt
 use std::fs
 use std::env
 use std::time
@@ -22,13 +23,13 @@ use std::process
 use std::system
 
 fun ryn_usage() -> String {
-    return String("usage:\n  ryn new <path>\n  ryn check <file.ryn|project-dir>\n  ryn build <file.ryn|project-dir> [--release] [-o|--output <path>]\n  ryn run <file.ryn|project-dir> [--release] [-o|--output <path>] [-- <program-args...>]\n  ryn bench <file.ryn|project-dir> [--iterations N] [--warmup N] [--compile-runs N] [--json] [--baseline <file>] [--save-baseline <file>] [--threshold PERCENT] [-- <program-args...>]\n  ryn clean <project-dir>\n  ryn lock <project-dir>\n  ryn login <token>\n  ryn publish [project-dir]")
+    return String("usage:\n  ryn new <path>\n  ryn check <file.ryn|project-dir>\n  ryn build <file.ryn|project-dir> [--release] [-o|--output <path>]\n  ryn run <file.ryn|project-dir> [--release] [-o|--output <path>] [-- <program-args...>]\n  ryn bench <file.ryn|project-dir> [--iterations N] [--warmup N] [--compile-runs N] [--json] [--baseline <file>] [--save-baseline <file>] [--threshold PERCENT] [-- <program-args...>]\n  ryn clean <project-dir>\n  ryn fmt [--check] [path...]\n  ryn lock <project-dir>\n  ryn login <token>\n  ryn publish [project-dir]")
 }
 
 fun ryn_help() -> String {
     mut text := String("Ryn — Reliable. Fast. Native.\n\n")
     text.append(ryn_usage())
-    text.append("\n\nCommands:\n  new <path>        Create a project with a native Hello World example\n  check <source>    Check a .ryn file or project directory\n  build <source>    Compile a .ryn file or project directory\n  run <source>      Compile and run a .ryn file or project directory\n  update            Install the latest release over this one (runs the installer of the repository; RYN_REPOSITORY and RYN_INSTALL_DIR are honoured)\n  asm <source>      Show the assembly the native backend generates (one function, a summary, or a comparison of two)\n  bench <source>    Compile, then time the program: warmup, median, baseline comparison, JSON\n  lock <project>     Resolve and write ryn.lock for supported dependencies\n  login <token>     Save a pods registry token for publishing\n  publish [project] Check, pack and upload the project to the pods registry\n  clean <project>   Remove the project's build directory\n\nA project directory uses src/main.ryn as its entry point.\nProject outputs go under build/debug or build/release; build/cache is reserved for compiler caches.\nAn i32 result from main becomes the process exit code for run.\nPass program arguments to run after --.\nclean removes only the direct build directory and refuses symbolic links.\n\nAsm options:\n  --function NAME      Only the function called NAME (`main`, `Counter::add`)\n  --summary            One line per function: instructions and bytes\n  --compare A B        Instruction and byte counts of functions A and B, then both listings (scalar against SIMD)\n  --arch ARCH          x86-64 (the listing is x86-64 only; `ryn build --target aarch64-linux` writes ARM64 executables)\n  --target T           linux or windows\n  The backend has a single code generation level, so there is no -O option.\n\nBench options:\n  --iterations N       Timed runs of the program (default 10)\n  --warmup N           Runs before timing starts, not counted (default 2)\n  --compile-runs N     Times the compiler is timed (default 1)\n  --json               Print the report as JSON only\n  --baseline <file>    Compare medians with a saved report; exit 1 on a regression\n  --save-baseline <f>  Write the report as JSON to a file\n  --threshold PERCENT  Slowdown that counts as a regression (default 10)\n  A project directory with a benches/ directory times every .ryn file in it.\n\nOptions:\n  --release            Use the project's release output directory\n  --target aarch64-linux  Build (ryn build only) an ARM64 executable for Linux with the AArch64 backend\n  -o, --output <path>  Set the executable path for build or run\n  -h, --help           Show this help\n  -V, --version        Show compiler version\n")
+    text.append("\n\nCommands:\n  new <path>        Create a project with a native Hello World example\n  check <source>    Check a .ryn file or project directory\n  build <source>    Compile a .ryn file or project directory\n  run <source>      Compile and run a .ryn file or project directory\n  update            Install the latest release over this one (runs the installer of the repository; RYN_REPOSITORY and RYN_INSTALL_DIR are honoured)\n  asm <source>      Show the assembly the native backend generates (one function, a summary, or a comparison of two)\n  bench <source>    Compile, then time the program: warmup, median, baseline comparison, JSON\n  lock <project>     Resolve and write ryn.lock for supported dependencies\n  login <token>     Save a pods registry token for publishing\n  publish [project] Check, pack and upload the project to the pods registry\n  clean <project>   Remove the project's build directory\n  fmt [--check] [p] Format .ryn files (or check formatting with --check)\n\nA project directory uses src/main.ryn as its entry point.\nProject outputs go under build/debug or build/release; build/cache is reserved for compiler caches.\nAn i32 result from main becomes the process exit code for run.\nPass program arguments to run after --.\nclean removes only the direct build directory and refuses symbolic links.\n\nAsm options:\n  --function NAME      Only the function called NAME (`main`, `Counter::add`)\n  --summary            One line per function: instructions and bytes\n  --compare A B        Instruction and byte counts of functions A and B, then both listings (scalar against SIMD)\n  --arch ARCH          x86-64 (the listing is x86-64 only; `ryn build --target aarch64-linux` writes ARM64 executables)\n  --target T           linux or windows\n  The backend has a single code generation level, so there is no -O option.\n\nBench options:\n  --iterations N       Timed runs of the program (default 10)\n  --warmup N           Runs before timing starts, not counted (default 2)\n  --compile-runs N     Times the compiler is timed (default 1)\n  --json               Print the report as JSON only\n  --baseline <file>    Compare medians with a saved report; exit 1 on a regression\n  --save-baseline <f>  Write the report as JSON to a file\n  --threshold PERCENT  Slowdown that counts as a regression (default 10)\n  A project directory with a benches/ directory times every .ryn file in it.\n\nOptions:\n  --release            Use the project's release output directory\n  --target aarch64-linux  Build (ryn build only) an ARM64 executable for Linux with the AArch64 backend\n  -o, --output <path>  Set the executable path for build or run\n  -h, --help           Show this help\n  -V, --version        Show compiler version\n")
     return text
 }
 
@@ -726,6 +727,9 @@ fun main() -> i32 {
     when command == "bench" {
         return ryn_bench()
     }
+    when command == "fmt" {
+        return ryn_fmt()
+    }
     when command == "new" || command == "clean" {
         when arg_count() != 2 {
             return ryn_fail(ryn_usage())
@@ -904,4 +908,97 @@ fun main() -> i32 {
         removed := fs::remove_dir_all(scratch)
     }
     return code
+}
+
+fun ryn_collect_ryn_files(root: String) -> Vec<String> {
+    mut out := Vec<String>()
+    mut pending := Vec<String>()
+    pending.push(root)
+    mut at: u64 = 0
+    while at < pending.len() {
+        path := pending[at].clone()
+        at += 1
+        when fs::is_file(path.clone()) {
+            when path.ends_with(".ryn") {
+                out.push(path)
+            }
+            continue
+        }
+        when !fs::is_dir(path.clone()) {
+            continue
+        }
+        base := ryn_base_name(path.clone())
+        when base == "build" || base == ".ryn" || base == ".git" {
+            continue
+        }
+        entries := read_dir(path)
+        for entry in entries {
+            pending.push(entry)
+        }
+    }
+    return out
+}
+
+fun ryn_fmt() -> i32 {
+    mut check_only := false
+    mut inputs := Vec<String>()
+    n := arg_count()
+    mut i: u32 = 1 as u32
+    while i < n {
+        a := String(arg(i))
+        when a == "--check" {
+            check_only = true
+        } else {
+            inputs.push(a)
+        }
+        i += 1 as u32
+    }
+    when inputs.is_empty() {
+        inputs.push(String("."))
+    }
+    mut files := Vec<String>()
+    for item in inputs {
+        when !fs::is_file(item.clone()) && !fs::is_dir(item.clone()) {
+            mut msg := String("fmt: path not found: ")
+            msg.append(item)
+            return ryn_fail(msg)
+        }
+        for found in ryn_collect_ryn_files(item) {
+            files.push(found)
+        }
+    }
+    mut dirty: u64 = 0
+    for file in files {
+        read := try_read_file(file.clone())
+        when read.is_none() {
+            mut msg := String("fmt: could not read ")
+            msg.append(file)
+            return ryn_fail(msg)
+        }
+        original := read.unwrap()
+        formatted := fmt::format_source(original.clone())
+        mut normalized := String()
+        for ch in original.clone() {
+            when ch != '\r' {
+                normalized.push(ch)
+            }
+        }
+        when formatted != normalized {
+            when check_only {
+                echo "needs formatting: {file}"
+                dirty += 1
+            } else {
+                when !fs::write(file.clone(), formatted) {
+                    mut msg := String("fmt: could not write ")
+                    msg.append(file)
+                    return ryn_fail(msg)
+                }
+                echo "formatted {file}"
+            }
+        }
+    }
+    when check_only && dirty > 0 {
+        return 1
+    }
+    return 0
 }
