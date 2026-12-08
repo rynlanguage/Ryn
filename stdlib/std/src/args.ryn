@@ -1,0 +1,56 @@
+// Pomocnicze funkcje do parsowania argumentow linii polecen (flagi, opcje, pozycyjne).
+
+pub fun all() -> Vec<String> {
+    mut list := Vec<String>()
+    n := arg_count()
+    mut i: u32 = 1 as u32
+    while i < n {
+        list.push(String(arg(i)))
+        i += 1
+    }
+    return list
+}
+
+pub fun has_flag(flag: str) -> bool {
+    n := arg_count()
+    mut i: u32 = 1 as u32
+    while i < n {
+        when arg(i) == flag {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+pub fun option_value(flag: str) -> Option<String> {
+    n := arg_count()
+    mut i: u32 = 1 as u32
+    while i < n {
+        current := String(arg(i))
+        when current == flag && i + (1 as u32) < n {
+            return Option::Some(String(arg(i + (1 as u32))))
+        }
+        mut prefix := String(flag)
+        prefix.push('=')
+        when current.starts_with(prefix.clone()) {
+            return Option::Some(current.slice(prefix.len(), current.len()))
+        }
+        i += 1
+    }
+    return Option::None
+}
+
+pub fun positional() -> Vec<String> {
+    mut out := Vec<String>()
+    n := arg_count()
+    mut i: u32 = 1 as u32
+    while i < n {
+        cur := String(arg(i))
+        when !cur.starts_with("-") {
+            out.push(cur)
+        }
+        i += 1
+    }
+    return out
+}

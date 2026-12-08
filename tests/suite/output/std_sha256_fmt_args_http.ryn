@@ -1,0 +1,27 @@
+// test: run
+// out: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+// out: 0042
+// out: ff
+// out: 1010
+// out: 3.14
+// out: false
+// out: 200
+// out: hello
+
+use std::sha256
+use std::fmt
+use std::args
+use std::http
+
+fun main() {
+    echo sha256::hash_str("abc")
+    echo fmt::pad_left("42", 4, '0')
+    echo fmt::hex_u64(255)
+    echo fmt::bin_u64(10)
+    echo fmt::fixed_f64(3.14159, 2 as u32)
+    echo args::has_flag("--nope")
+
+    resp := http::parse_response(String("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")).unwrap()
+    echo resp.status
+    echo resp.body
+}

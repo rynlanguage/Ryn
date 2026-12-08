@@ -1,0 +1,141 @@
+// Skrot kryptograficzny SHA-256 (FIPS 180-4).
+
+fun rotr(x: u32, n: u32) -> u32 {
+    return (x >> n) | (x << ((32 as u32) - n))
+}
+
+fun k_const(i: u64) -> u32 {
+    ks := [
+        1116352408 as u32, 1899447441 as u32, 3049323471 as u32, 3921009573 as u32,
+        961987163 as u32, 1508970993 as u32, 2453635748 as u32, 2870763221 as u32,
+        3624381080 as u32, 310598401 as u32, 607225278 as u32, 1426881987 as u32,
+        1925078388 as u32, 2162078206 as u32, 2614888103 as u32, 3248222580 as u32,
+        3835390401 as u32, 4022224774 as u32, 264347078 as u32, 604807628 as u32,
+        770255983 as u32, 1249150122 as u32, 1555081692 as u32, 1996064986 as u32,
+        2554220882 as u32, 2821834349 as u32, 2952996808 as u32, 3210313671 as u32,
+        3336571891 as u32, 3584528711 as u32, 113926993 as u32, 338241895 as u32,
+        666307205 as u32, 773529912 as u32, 1294757372 as u32, 1396182291 as u32,
+        1695183700 as u32, 1986661051 as u32, 2177026350 as u32, 2456956037 as u32,
+        2730485921 as u32, 2820302411 as u32, 3259730800 as u32, 3345764771 as u32,
+        3516065817 as u32, 3600352804 as u32, 4094571909 as u32, 275423344 as u32,
+        430227734 as u32, 506948616 as u32, 659060556 as u32, 883997877 as u32,
+        958139571 as u32, 1322822218 as u32, 1537002063 as u32, 1747873779 as u32,
+        1955562222 as u32, 2024104815 as u32, 2227730452 as u32, 2361852424 as u32,
+        2428436474 as u32, 2756734187 as u32, 3204031479 as u32, 3329325298 as u32
+    ]
+    return ks[i]
+}
+
+fun hex_char(v: u32) -> char {
+    when v < 10 { return (48 + v) as char }
+    return (87 + v) as char
+}
+
+pub fun hash(input: Vec<u8>) -> Vec<u8> {
+    mut data := input
+    bit_len := (data.len() as u64) * 8
+    data.push(128 as u8)
+    while (data.len() % 64) != 56 {
+        data.push(0 as u8)
+    }
+    mut shift: i32 = 56
+    while shift >= 0 {
+        data.push(((bit_len >> (shift as u32)) & 255) as u8)
+        shift -= 8
+    }
+
+    mut h0: u32 = 1779033703 as u32
+    mut h1: u32 = 3144134277 as u32
+    mut h2: u32 = 1013904242 as u32
+    mut h3: u32 = 2773480762 as u32
+    mut h4: u32 = 1359893119 as u32
+    mut h5: u32 = 2600822924 as u32
+    mut h6: u32 = 528734635 as u32
+    mut h7: u32 = 1541459225 as u32
+
+    mut offset: u64 = 0
+    while offset < data.len() {
+        mut w := Vec<u32>()
+        mut i: u64 = 0
+        while i < 16 {
+            b0 := data[offset + i * 4] as u32
+            b1 := data[offset + i * 4 + 1] as u32
+            b2 := data[offset + i * 4 + 2] as u32
+            b3 := data[offset + i * 4 + 3] as u32
+            w.push((b0 << (24 as u32)) | (b1 << (16 as u32)) | (b2 << (8 as u32)) | b3)
+            i += 1
+        }
+        while i < 64 {
+            s0 := rotr(w[i - 15], 7 as u32) ^ rotr(w[i - 15], 18 as u32) ^ (w[i - 15] >> (3 as u32))
+            s1 := rotr(w[i - 2], 17 as u32) ^ rotr(w[i - 2], 19 as u32) ^ (w[i - 2] >> (10 as u32))
+            w.push(w[i - 16] + s0 + w[i - 7] + s1)
+            i += 1
+        }
+
+        mut a := h0
+        mut b := h1
+        mut c := h2
+        mut d := h3
+        mut e := h4
+        mut f := h5
+        mut g := h6
+        mut h := h7
+
+        mut r: u64 = 0
+        while r < 64 {
+            s1 := rotr(e, 6 as u32) ^ rotr(e, 11 as u32) ^ rotr(e, 25 as u32)
+            ch := (e & f) ^ ((0 as u32 - (1 as u32) - e) & g)
+            temp1 := h + s1 + ch + k_const(r) + w[r]
+            s0 := rotr(a, 2 as u32) ^ rotr(a, 13 as u32) ^ rotr(a, 22 as u32)
+            maj := (a & b) ^ (a & c) ^ (b & c)
+            temp2 := s0 + maj
+
+            h = g
+            g = f
+            f = e
+            e = d + temp1
+            d = c
+            c = b
+            b = a
+            a = temp1 + temp2
+            r += 1
+        }
+
+        h0 += a
+        h1 += b
+        h2 += c
+        h3 += d
+        h4 += e
+        h5 += f
+        h6 += g
+        h7 += h
+        offset += 64
+    }
+
+    words := [h0, h1, h2, h3, h4, h5, h6, h7]
+    mut digest := Vec<u8>()
+    for word in words {
+        digest.push(((word >> (24 as u32)) & (255 as u32)) as u8)
+        digest.push(((word >> (16 as u32)) & (255 as u32)) as u8)
+        digest.push(((word >> (8 as u32)) & (255 as u32)) as u8)
+        digest.push((word & (255 as u32)) as u8)
+    }
+    return digest
+}
+
+pub fun hash_str(text: str) -> String {
+    mut bytes := Vec<u8>()
+    mut i: u64 = 0
+    while i < text.len() {
+        bytes.push(text.byte_at(i))
+        i += 1
+    }
+    digest := hash(bytes)
+    mut out := String()
+    for b in digest {
+        v := b as u32
+        out.push(hex_char((v >> (4 as u32)) & (15 as u32)))
+        out.push(hex_char(v & (15 as u32)))
+    }
+    return out
+}

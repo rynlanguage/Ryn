@@ -1,0 +1,83 @@
+// Narzedzia formatowania tekstu i liczb (pad, hex, bin, fixed).
+
+pub fun pad_left(text: str, width: u64, fill: char) -> String {
+    s := String(text)
+    when s.len() >= width { return s }
+    mut out := String()
+    mut rem := width - s.len()
+    while rem > 0 {
+        out.push(fill)
+        rem -= 1
+    }
+    out.append(s)
+    return out
+}
+
+pub fun pad_right(text: str, width: u64, fill: char) -> String {
+    mut out := String(text)
+    while out.len() < width {
+        out.push(fill)
+    }
+    return out
+}
+
+pub fun hex_u64(value: u64) -> String {
+    when value == 0 { return String("0") }
+    mut v := value
+    mut rev := String()
+    while v > 0 {
+        d := (v & 15) as u32
+        when d < 10 {
+            rev.push((48 + d) as char)
+        } else {
+            rev.push((87 + d) as char)
+        }
+        v = v >> (4 as u32)
+    }
+    mut out := String()
+    mut i := rev.len()
+    while i > 0 {
+        i -= 1
+        out.push(rev.byte_at(i) as char)
+    }
+    return out
+}
+
+pub fun bin_u64(value: u64) -> String {
+    when value == 0 { return String("0") }
+    mut v := value
+    mut rev := String()
+    while v > 0 {
+        when (v & 1) == 1 { rev.push('1') } else { rev.push('0') }
+        v = v >> (1 as u32)
+    }
+    mut out := String()
+    mut i := rev.len()
+    while i > 0 {
+        i -= 1
+        out.push(rev.byte_at(i) as char)
+    }
+    return out
+}
+
+pub fun fixed_f64(value: f64, decimals: u32) -> String {
+    mut out := String()
+    mut v := value
+    when v < 0.0 {
+        out.push('-')
+        v = 0.0 - v
+    }
+    whole := v as u64
+    out.append(String(whole))
+    when decimals == (0 as u32) { return out }
+    out.push('.')
+    mut frac := v - (whole as f64)
+    mut d: u32 = 0 as u32
+    while d < decimals {
+        frac = frac * 10.0
+        digit := (frac as u64) % 10
+        out.push((48 + (digit as u32)) as char)
+        d += 1 as u32
+    }
+    return out
+}

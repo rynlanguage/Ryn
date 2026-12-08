@@ -38,6 +38,10 @@ extend TcpStream {
         return __tcp_write(self.handle, data)
     }
 
+    pub fun write_string(mut self, data: String) -> bool {
+        return __tcp_write(self.handle, data)
+    }
+
     pub fun close(mut self) -> bool {
         return __tcp_close(self.handle)
     }

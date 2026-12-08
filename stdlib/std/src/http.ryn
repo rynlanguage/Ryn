@@ -1,0 +1,97 @@
+// Prosty klient HTTP/1.1 oparty o std::net (dziala na Linux i Windows).
+use std::net
+
+pub struct HttpResponse {
+    pub status: i32,
+    pub headers: String,
+    pub body: String,
+}
+
+pub fun parse_response(raw: String) -> Result<HttpResponse, String> {
+    mut split_at: i64 = -1
+    mut sep_len: u64 = 4
+    mut i: u64 = 0
+    n := raw.len()
+    while i + 3 < n {
+        when raw.slice(i, i + 4) == "\r\n\r\n" {
+            split_at = i as i64
+            sep_len = 4
+            break
+        }
+        i += 1
+    }
+    when split_at < 0 {
+        i = 0
+        while i + 1 < n {
+            when raw.slice(i, i + 2) == "\n\n" {
+                split_at = i as i64
+                sep_len = 2
+                break
+            }
+            i += 1
+        }
+    }
+    mut head := raw.clone()
+    mut body := String()
+    when split_at >= 0 {
+        pos := split_at as u64
+        head = raw.slice(0, pos)
+        body = raw.slice(pos + sep_len, n)
+    }
+    mut status: i32 = 0
+    lines := head.split("\n")
+    when lines.len() > 0 {
+        parts := lines[0].split(" ")
+        when parts.len() >= 2 {
+            parsed := parts[1].trim().try_to_i32()
+            when parsed.is_some() {
+                status = parsed.unwrap()
+            }
+        }
+    }
+    when status == 0 {
+        return Result::Err(String("invalid HTTP response status"))
+    }
+    return Result::Ok(HttpResponse { status: status, headers: head, body: body })
+}
+
+pub fun get(host: str, port: u16, path: str) -> Result<HttpResponse, String> {
+    mut addr := String(host)
+    addr.push(':')
+    addr.append(String(port))
+    mut stream := net::TcpStream::connect(addr)
+    mut req := String("GET ")
+    req.append(path)
+    req.append(" HTTP/1.1\r\nHost: ")
+    req.append(host)
+    req.append("\r\nConnection: close\r\n\r\n")
+    when !stream.write_string(req) {
+        return Result::Err(String("failed to send HTTP request"))
+    }
+    raw := stream.read()
+    stream.close()
+    return parse_response(raw)
+}
+
+pub fun post(host: str, port: u16, path: str, content_type: str, body: str) -> Result<HttpResponse, String> {
+    mut addr := String(host)
+    addr.push(':')
+    addr.append(String(port))
+    mut stream := net::TcpStream::connect(addr)
+    mut req := String("POST ")
+    req.append(path)
+    req.append(" HTTP/1.1\r\nHost: ")
+    req.append(host)
+    req.append("\r\nContent-Type: ")
+    req.append(content_type)
+    req.append("\r\nContent-Length: ")
+    req.append(String(String(body).len()))
+    req.append("\r\nConnection: close\r\n\r\n")
+    req.append(body)
+    when !stream.write_string(req) {
+        return Result::Err(String("failed to send HTTP POST request"))
+    }
+    raw := stream.read()
+    stream.close()
+    return parse_response(raw)
+}
