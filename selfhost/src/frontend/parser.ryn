@@ -238,6 +238,7 @@ struct Parser {
     control_markers: Vec<u32>,
     // Scratch results of `declaration`, `drain_recovery`, and `program`.
     declared: String,
+    declared_count: u64,
     drained: Vec<lexer::Diag>,
     diagnostics: Vec<lexer::Diag>,
     brace_consumed: bool,
@@ -1864,7 +1865,7 @@ extend Parser {
             code := self.declared.clone()
             when kind == 1 {
                 uses.append(code)
-                use_count += 1
+                use_count += self.declared_count
             } else when kind == 2 {
                 structs.append(code)
                 struct_count += 1
@@ -2584,23 +2585,70 @@ extend Parser {
         mut path := Vec<String>()
         path.push(first.text)
         mut end := first.end
+        mut braced := false
+        mut wildcard := false
+        mut out := String("")
+        mut count: u64 = 0
         while self.peek_kind() == lexer::Tk::COLON_COLON {
             self.skip()
+            when self.peek_kind() == lexer::Tk::LBRACE {
+                braced = true
+                self.skip()
+                mut item_count: u64 = 0
+                while self.peek_kind() != lexer::Tk::RBRACE && self.peek_kind() != lexer::Tk::EOF {
+                    item := self.ident("expected module or item name inside `use ...::{...}`")?
+                    mut item_path := path.clone()
+                    item_path.push(item.text)
+                    mut item_end := item.end
+                    mut item_alias := enc_none()
+                    when self.peek_kind() == lexer::Tk::AS {
+                        self.skip()
+                        alias_tok := self.ident("expected an alias name after `as`")?
+                        item_alias = enc_some(enc_str(alias_tok.text))
+                        item_end = alias_tok.end
+                    }
+                    out.push('\n')
+                    out.append(enc_strings(item_path))
+                    out.append(enc_span(start, item_end))
+                    out.append(item_alias)
+                    item_count += 1
+                    when !self.consume_if(lexer::Tk::COMMA) {
+                        break
+                    }
+                }
+                end = (self.expect(lexer::Tk::RBRACE, "expected `}` after braced import list")?).end
+                when item_count == 0 {
+                    return Result::Err(self.error("expected at least one module name inside `use ...::{...}`"))
+                }
+                self.declared_count = item_count
+                return Result::Ok(out)
+            }
+            when self.peek_kind() == lexer::Tk::STAR {
+                star := self.next()
+                path.push(String("*"))
+                end = star.end
+                wildcard = true
+                break
+            }
             segment := self.ident("expected module path segment after `::`")?
             path.push(segment.text)
             end = segment.end
         }
         mut alias := enc_none()
         when self.peek_kind() == lexer::Tk::AS {
+            when wildcard {
+                return Result::Err(self.error("cannot alias a wildcard `::*` import"))
+            }
             self.skip()
             name := self.ident("expected an alias name after `as`")?
             alias = enc_some(enc_str(name.text))
             end = name.end
         }
-        mut out := String("\n")
+        out.push('\n')
         out.append(enc_strings(path))
         out.append(enc_span(start, end))
         out.append(alias)
+        self.declared_count = 1
         return Result::Ok(out)
     }
 
@@ -3327,7 +3375,7 @@ extend Parser {
             || kind == lexer::Tk::CONTINUE || kind == lexer::Tk::RETURN || kind == lexer::Tk::STAR {
             return true
         }
-        when self.unsafe_block_start() || self.field_assignment_start() || self.short_declaration_start() || self.shared_declaration_start() || self.index_assignment_start() || self.place_assignment_start() {
+        when self.unsafe_block_start() || self.loop_statement_start() || self.contextual_control_start("unless") || self.contextual_control_start("until") || self.contextual_control_start("repeat") || self.field_assignment_start() || self.short_declaration_start() || self.shared_declaration_start() || self.index_assignment_start() || self.place_assignment_start() {
             return true
         }
         next := self.kind_at(self.at + 1)
@@ -3918,6 +3966,18 @@ extend Parser {
         when kind == lexer::Tk::IDENT && self.unsafe_block_start() {
             return self.unsafe_block()
         }
+        when kind == lexer::Tk::IDENT && self.loop_statement_start() {
+            return self.loop_statement()
+        }
+        when kind == lexer::Tk::IDENT && self.contextual_control_start("unless") {
+            return self.unless_statement()
+        }
+        when kind == lexer::Tk::IDENT && self.contextual_control_start("until") {
+            return self.until_statement()
+        }
+        when kind == lexer::Tk::IDENT && self.contextual_control_start("repeat") {
+            return self.repeat_statement()
+        }
         when kind == lexer::Tk::DEFER {
             return self.defer_statement()
         }
@@ -4165,6 +4225,127 @@ extend Parser {
         out.append(condition)
         out.append(body)
         out.append(enc_uint(0))
+        out.append(enc_span(keyword.start, self.prev_end()))
+        return Result::Ok(out)
+    }
+
+    fun loop_statement_start(self) -> bool {
+        return self.peek_is_ident("loop") && self.kind_at(self.at + 1) == lexer::Tk::LBRACE
+    }
+
+    fun contextual_control_start(self, keyword: str) -> bool {
+        when !self.peek_is_ident(keyword) {
+            return false
+        }
+        next := self.kind_at(self.at + 1)
+        when next == lexer::Tk::DEFINE || next == lexer::Tk::COLON || next == lexer::Tk::LPAREN
+            || next == lexer::Tk::DOT || next == lexer::Tk::COMMA || next == lexer::Tk::RBRACE
+            || next == lexer::Tk::EOF || is_assignment_kind(next) {
+            return false
+        }
+        return true
+    }
+
+    fun loop_statement(mut self) -> Result<String, lexer::Diag> {
+        keyword := self.next()
+        self.expect(lexer::Tk::LBRACE, "expected `{` after `loop`")?
+        body := self.block_statements_after_open()?
+        mut condition := word("Bool")
+        condition.append(enc_bool(true))
+        condition.append(enc_span(keyword.start, keyword.end))
+        mut out := String("\n")
+        out.append(word("While"))
+        out.append(condition)
+        out.append(body)
+        out.append(enc_span(keyword.start, self.prev_end()))
+        return Result::Ok(out)
+    }
+
+    fun unless_statement(mut self) -> Result<String, lexer::Diag> {
+        when self.if_depth >= Limits::IF_DEPTH {
+            return Result::Err(self.nesting_error("conditional"))
+        }
+        self.if_depth += 1
+        result := self.unless_statement_inner()
+        self.if_depth -= 1
+        return result
+    }
+
+    fun unless_statement_inner(mut self) -> Result<String, lexer::Diag> {
+        start := self.next().start
+        raw_condition := self.condition_before_block()?
+        cond_end := self.prev_end()
+        mut condition := word("Not")
+        condition.append(raw_condition)
+        condition.append(enc_span(start, cond_end))
+        mut then_body := String()
+        when self.brace_consumed {
+            then_body = self.block_statements_after_open()?
+        } else {
+            then_body = self.block_statements()?
+        }
+        mut else_body := enc_uint(0)
+        when self.peek_kind() == lexer::Tk::ELSE {
+            self.skip()
+            when self.peek_kind() == lexer::Tk::WHEN {
+                else_body = enc_list(1, self.if_statement()?)
+            } else when self.contextual_control_start("unless") {
+                else_body = enc_list(1, self.unless_statement()?)
+            } else {
+                else_body = self.block_statements()?
+            }
+        }
+        mut out := String("\n")
+        out.append(word("If"))
+        out.append(condition)
+        out.append(then_body)
+        out.append(else_body)
+        out.append(enc_span(start, self.prev_end()))
+        return Result::Ok(out)
+    }
+
+    fun until_statement(mut self) -> Result<String, lexer::Diag> {
+        start := self.next().start
+        raw_condition := self.condition_before_block()?
+        cond_end := self.prev_end()
+        mut condition := word("Not")
+        condition.append(raw_condition)
+        condition.append(enc_span(start, cond_end))
+        mut body := String()
+        when self.brace_consumed {
+            body = self.block_statements_after_open()?
+        } else {
+            body = self.block_statements()?
+        }
+        mut out := String("\n")
+        out.append(word("While"))
+        out.append(condition)
+        out.append(body)
+        out.append(enc_span(start, self.prev_end()))
+        return Result::Ok(out)
+    }
+
+    fun repeat_statement(mut self) -> Result<String, lexer::Diag> {
+        keyword := self.next()
+        count_expr := self.condition_before_block()?
+        mut body := String()
+        when self.brace_consumed {
+            body = self.block_statements_after_open()?
+        } else {
+            body = self.block_statements()?
+        }
+        mut zero := word("Int")
+        zero.append(enc_uint(0))
+        zero.append(enc_span(keyword.start, keyword.end))
+        mut loop_var := String("_repeat_")
+        loop_var.append(keyword.start.to_string())
+        mut out := String("\n")
+        out.append(word("For"))
+        out.append(enc_str(loop_var))
+        out.append(enc_span(keyword.start, keyword.end))
+        out.append(zero)
+        out.append(count_expr)
+        out.append(body)
         out.append(enc_span(keyword.start, self.prev_end()))
         return Result::Ok(out)
     }
@@ -6023,6 +6204,7 @@ pub fun parse(source: String, recovering: bool) -> String {
         control_indices: Vec<u64>(),
         control_markers: Vec<u32>(),
         declared: String(),
+        declared_count: 1,
         drained: Vec<lexer::Diag>(),
         diagnostics: Vec<lexer::Diag>(),
         brace_consumed: false,

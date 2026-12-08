@@ -1,0 +1,47 @@
+// test: run
+// out: not ready
+// out: ready
+// out: 3
+// out: 6
+// out: 4
+
+fun main() {
+    ready := false
+    unless ready {
+        echo "not ready"
+    } else {
+        echo "unexpected"
+    }
+
+    unless !ready {
+        echo "unexpected"
+    } else {
+        echo "ready"
+    }
+
+    mut n: i32 = 0
+    until n == 3 {
+        n += 1
+    }
+    echo n
+
+    mut total: i32 = 0
+    repeat 3 {
+        repeat 2 {
+            total += 1
+        }
+    }
+    echo total
+
+    mut k: i32 = 0
+    loop {
+        k += 1
+        when k == 2 {
+            continue
+        }
+        when k >= 4 {
+            break
+        }
+    }
+    echo k
+}

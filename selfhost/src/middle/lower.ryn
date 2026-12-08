@@ -9708,6 +9708,7 @@ extend Lowering {
             ast::ExprTree::NegateE(value, span) => self.numeric_hint(value),
             ast::ExprTree::BitNotE(value, span) => self.numeric_hint(value),
             ast::ExprTree::CastE(value, ty, span) => self.numeric_only(self.hint_of_cast(ty)),
+            ast::ExprTree::IndexE(value, position, span) => self.numeric_only(self.hint_of_index(value)),
             ast::ExprTree::BinaryE(op, left, right, span) => self.numeric_of_binary(op, left, right),
             _ => String(""),
         }
@@ -9716,6 +9717,22 @@ extend Lowering {
     fun numeric_only(self, ty: String) -> String {
         when is_numeric_word(ty.clone()) {
             return ty
+        }
+        return String("")
+    }
+
+    fun hint_of_index(self, value: u64) -> String {
+        mut base_ty := self.value_hint(value)
+        inner := reference_inner(base_ty.clone())
+        when inner.is_some() {
+            base_ty = inner.unwrap()
+        }
+        elem := vec_element_of(base_ty.clone())
+        when elem.is_some() {
+            return elem.unwrap()
+        }
+        when is_slice_word(base_ty.clone()) {
+            return slice_inner(base_ty)
         }
         return String("")
     }
@@ -9993,6 +10010,15 @@ extend Lowering {
         element := vec_element_of(ty.clone())
         when element.is_some() {
             return self.vec_method(recv, element.unwrap(), name, arguments)
+        }
+        vec_ref := reference_inner(ty.clone())
+        when vec_ref.is_some() && (name == "len" || name == "is_empty" || name == "capacity" || name == "first" || name == "last" || name == "get" || name == "as_slice" || name == "slice") {
+            vec_inner := vec_ref.unwrap()
+            ref_element := vec_element_of(vec_inner.clone())
+            when ref_element.is_some() {
+                viewed := Lowered { text: join(words3(String("Dereference"), recv.text.clone(), vec_inner.clone())), ty: vec_inner }
+                return self.vec_method(viewed, ref_element.unwrap(), name, arguments)
+            }
         }
         when ty == "OwnedString" {
             return self.string_method(recv, name, type_arguments, arguments)
@@ -10767,15 +10793,27 @@ extend Lowering {
                 return Result::Ok(called.unwrap())
             }
         }
-        element := vec_element_of(base.ty.clone())
-        when element.is_some() {
+        mut vec_base := base.clone()
+        mut vec_element := vec_element_of(base.ty.clone())
+        when vec_element.is_none() {
+            vec_ref := reference_inner(base.ty.clone())
+            when vec_ref.is_some() {
+                vec_inner := vec_ref.unwrap()
+                ref_element := vec_element_of(vec_inner.clone())
+                when ref_element.is_some() {
+                    vec_base = Lowered { text: join(words3(String("Dereference"), base.text.clone(), vec_inner.clone())), ty: vec_inner }
+                    vec_element = ref_element
+                }
+            }
+        }
+        when vec_element.is_some() {
             mut arguments: Vec<u64> = Vec()
             arguments.push(index)
-            mut receiver_value := base
+            mut receiver_value := vec_base
             when receiver_value.text.starts_with("ReferenceField ") {
                 receiver_value = Lowered { text: receiver_value.text.slice(0, receiver_value.text.len() - 1).concat("1"), ty: receiver_value.ty.clone() }
             }
-            lowered := self.vec_method(receiver_value, element.unwrap(), String("index"), arguments)?
+            lowered := self.vec_method(receiver_value, vec_element.unwrap(), String("index"), arguments)?
             when !expected.is_empty() && expected != lowered.ty {
                 return Result::Err(unsupported("index result type"))
             }

@@ -1,0 +1,10 @@
+// test: run
+// out: 6869
+// out: 3
+
+use std::{hex, bits}
+
+fun main() {
+    echo hex::encode_str("hi")
+    echo bits::popcount_u8(7)
+}

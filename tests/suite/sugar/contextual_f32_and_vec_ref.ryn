@@ -1,0 +1,47 @@
+// test: run
+// out: 1.5 2.25
+// out: ok1
+// out: ok2
+// out: ok3
+// out: ok4
+// out: 3 false 10 30 20 30
+
+struct Vec2 {
+    x: f32,
+    y: f32,
+}
+
+fun sum_and_check(nums: &Vec<i32>) {
+    echo "{nums.len()} {nums.is_empty()} {nums.first().unwrap()} {nums.last().unwrap()} {nums.get(1).unwrap()} {nums[2]}"
+}
+
+fun main() {
+    mut x: f32 = 1.5
+    mut y: f32 = 2.25
+    p := Vec2 { x, y }
+    echo "{p.x} {p.y}"
+
+    when p.x < 2.25 {
+        echo "ok1"
+    }
+    when 3.0 > p.y {
+        echo "ok2"
+    }
+    mut neg: f32 = -2.25
+    when neg == -2.25 {
+        echo "ok3"
+    }
+
+    mut floats: Vec<f32> = Vec()
+    floats.push(0.5)
+    floats.push(1.25)
+    when floats[1] < 2.25 {
+        echo "ok4"
+    }
+
+    mut nums: Vec<i32> = Vec()
+    nums.push(10)
+    nums.push(20)
+    nums.push(30)
+    sum_and_check(&nums)
+}

@@ -1,0 +1,9 @@
+// test: run
+// out: 33
+
+use sub::{alpha, beta as b}
+use pack::*
+
+fun main() {
+    echo alpha::val_a() + b::val_b() + one::one() + two::two()
+}

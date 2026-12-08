@@ -4,6 +4,18 @@ All notable changes to Ryn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses a `0.x` version
 sequence: minor releases may change language details while the compiler is pre-1.0.
 
+## [0.1.16] — 2026-12-08 — Ergonomics & syntactic sugar
+
+- Imports (`selfhost/src/frontend/parser.ryn`, `selfhost/src/rync.ryn`):
+  - Grouped module imports (`use pkg::{a, b as alias}`) and wildcard imports (`use pkg::*`).
+- Control flow sugar (`selfhost/src/frontend/parser.ryn`):
+  - Contextual `unless <cond> { ... } [else { ... }]`, `until <cond> { ... }`, `repeat <count> { ... }` (nest-safe), and `loop { ... }`.
+- Type ergonomics & borrowing (`selfhost/src/middle/lower.ryn`):
+  - Read-only methods (`len()`, `is_empty()`, `capacity()`, `first()`, `last()`, `get()`, `as_slice()`, `slice()`) and indexing (`v[i]`) directly on `&Vec<T>`.
+  - Contextual `f32` literal propagation through `IndexE` (`hint_of_index`), e.g. `floats[i] < 2.25` without `as f32`.
+- Tests:
+  - Added regression tests in `tests/suite/sugar/` and `tests/suite/modules/grouped_and_wildcard_import/`.
+
 ## [0.1.15] — 2026-12-08 — Package isolation, auto-lock, Windows fixes & codegen optimizations
 
 - Compiler & module system:

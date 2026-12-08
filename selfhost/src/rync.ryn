@@ -64,6 +64,23 @@ struct Unit {
     import_locals: Vec<String>,
 }
 
+fun rync_str_gt(a: String, b: String) -> bool {
+    mut i: u64 = 0
+    mut limit := a.len()
+    when b.len() < limit {
+        limit = b.len()
+    }
+    while i < limit {
+        ba := a.byte_at(i) as u64
+        bb := b.byte_at(i) as u64
+        when ba != bb {
+            return ba > bb
+        }
+        i += 1
+    }
+    return a.len() > b.len()
+}
+
 struct Loader {
     std_root: String,
     package_names: Vec<String>,
@@ -150,6 +167,72 @@ extend Loader {
     }
 
     // The package root and file of module `components`, imported from a module of the package at `source_root`.
+    fun wildcard_modules(self, components: Vec<String>, source_root: String) -> Result<Vec<String>, String> {
+        mut dir := source_root.clone()
+        mut pk_root := source_root
+        mut first: u64 = 0
+        dep := self.package_root(components[0].clone())
+        when dep.is_some() {
+            pk_root = dep.unwrap()
+            dir = pk_root.clone()
+            first = 1
+        }
+        mut prefix_parts := Vec<String>()
+        mut at: u64 = 0
+        while at + 1 < components.len() {
+            prefix_parts.push(components[at].clone())
+            when at >= first {
+                dir.append("/")
+                dir.append(components[at].clone())
+            }
+            at += 1
+        }
+        when !fs::is_dir(dir.clone()) {
+            mut message := String("error[R0420]: module directory not found for `")
+            message.append(rync_join_components(components, "::"))
+            message.append("`")
+            return Result::Err(message)
+        }
+        mut names := Vec<String>()
+        for raw_entry in fs::read_dir(dir.clone()) {
+            mut stem := raw_entry.clone()
+            mut cut: u64 = stem.len()
+            while cut > 0 {
+                b := stem.byte_at(cut - 1) as u64
+                when b == 47 || b == 92 {
+                    stem = stem.slice(cut, stem.len())
+                    break
+                }
+                cut -= 1
+            }
+            when !stem.ends_with(".ryn") { continue }
+            mod_name := stem.slice(0, stem.len() - 4)
+            when mod_name == "main" || mod_name == "native" || mod_name == "native_windows" || mod_name == "winrt" || mod_name == "prelude" {
+                continue
+            }
+            names.push(mod_name)
+        }
+        // Sort module names deterministically.
+        mut si: u64 = 1
+        while si < names.len() {
+            cur := names[si].clone()
+            mut sj := si
+            while sj > 0 && rync_str_gt(names[sj - 1].clone(), cur.clone()) {
+                names.set(sj, names[sj - 1].clone())
+                sj -= 1
+            }
+            names.set(sj, cur)
+            si += 1
+        }
+        mut results := Vec<String>()
+        results.push(dir)
+        results.push(pk_root)
+        for m in names {
+            results.push(m)
+        }
+        return Result::Ok(results)
+    }
+
     fun resolve(self, components: Vec<String>, source_root: String) -> Result<Vec<String>, String> {
         joined := rync_join_components(components.clone(), "::")
         when components.is_empty() {
@@ -348,6 +431,44 @@ extend Loader {
         while use_at < program.uses.len() {
             declaration := program.use_decls[program.uses[use_at]]
             components := declaration.path.clone()
+            when components.len() >= 2 && components[components.len() - 1] == "*" {
+                wild := self.wildcard_modules(components.clone(), source_root.clone())
+                when wild.is_err() {
+                    self.error = wild.unwrap_err()
+                    self.error.append("\n  imported from ")
+                    self.error.append(file.clone())
+                    return false
+                }
+                wild_items := wild.unwrap()
+                mod_dir := wild_items[0].clone()
+                pk_root := wild_items[1].clone()
+                mut base_prefix := Vec<String>()
+                mut pi: u64 = 0
+                while pi + 1 < components.len() {
+                    base_prefix.push(components[pi].clone())
+                    pi += 1
+                }
+                base_mod_prefix := rync_join_components(base_prefix, "::")
+                mut wi: u64 = 2
+                while wi < wild_items.len() {
+                    stem := wild_items[wi].clone()
+                    mut full_mod := base_mod_prefix.clone()
+                    full_mod.append("::")
+                    full_mod.append(stem.clone())
+                    mut mod_file := mod_dir.clone()
+                    mod_file.append("/")
+                    mod_file.append(stem.clone())
+                    mod_file.append(".ryn")
+                    unit.import_paths.push(full_mod.clone())
+                    unit.import_locals.push(stem)
+                    when !self.load(mod_file, full_mod, pk_root.clone()) {
+                        return false
+                    }
+                    wi += 1
+                }
+                use_at += 1
+                continue
+            }
             imported := rync_join_components(components.clone(), "::")
             when components.len() > 0 {
                 unit.import_paths.push(imported.clone())
@@ -1256,6 +1377,42 @@ fun rync_frontend(units: Vec<Unit>, recovering: bool, library: bool) -> Result<C
             }
             u += 1
         }
+        // Expand any wildcard `use pkg::*` declarations into concrete module imports from the importing unit.
+        mut expanded_uses: Vec<u64> = Vec()
+        for uid in final_program.uses.clone() {
+            decl := final_program.use_decls[uid]
+            when decl.path.len() >= 2 && decl.path[decl.path.len() - 1] == "*" {
+                mut base_parts: Vec<String> = Vec()
+                mut bi: u64 = 0
+                while bi + 1 < decl.path.len() {
+                    base_parts.push(decl.path[bi].clone())
+                    bi += 1
+                }
+                base_prefix := rync_join_components(base_parts.clone(), "::")
+                mut match_prefix := base_prefix.clone()
+                match_prefix.append("::")
+                for unit in compilation.units.clone() {
+                    when unit.module_path.starts_with(match_prefix.clone()) {
+                        rest := unit.module_path.slice(match_prefix.len(), unit.module_path.len())
+                        when !rest.is_empty() && !rest.contains("::") {
+                            mut mod_path_parts := base_parts.clone()
+                            mod_path_parts.push(rest)
+                            new_id := final_program.use_decls.len()
+                            final_program.use_decls.push(ast::UseDecl {
+                                path: mod_path_parts,
+                                alias: Option::None,
+                                module_path: decl.module_path.clone(),
+                                span: decl.span,
+                            })
+                            expanded_uses.push(new_id)
+                        }
+                    }
+                }
+            } else {
+                expanded_uses.push(uid)
+            }
+        }
+        final_program.uses = expanded_uses
     }
     lowered := lower::lower_recovering_with(final_program, !env::get("RYN_LOWER_ALL").is_empty(), library)
     clock = rync_tick("lower", clock)
