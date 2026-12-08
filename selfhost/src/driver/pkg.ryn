@@ -926,7 +926,7 @@ fun copy_tree(from: String, to: String) -> Result<u64, String> {
         when name.starts_with(".") {
             continue
         }
-        source := manifest::join_path(from.clone(), raw_name.clone())
+        source := manifest::join_path(from.clone(), name.clone())
         when is_symlink(source.clone()) {
             continue
         }
@@ -1001,7 +1001,7 @@ fun pack(project: String, package: Package) -> Result<String, String> {
     }
     for raw_name in f_read_dir(project.clone()) {
         name := pkg_entry_name(raw_name.clone())
-        entry := manifest::join_path(project.clone(), raw_name.clone())
+        entry := manifest::join_path(project.clone(), name.clone())
         when !f_is_dir(entry.clone()) && f_is_file(entry.clone()) && starts_with_any_upper(name.clone()) {
             kept := f_copy_file(entry, manifest::join_path(root.clone(), name))
         }
