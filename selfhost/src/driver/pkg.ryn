@@ -902,6 +902,18 @@ fun starts_with_any_upper(name: String) -> bool {
     return upper.starts_with("README") || upper.starts_with("LICENSE") || upper.starts_with("LICENCE") || upper.starts_with("CHANGELOG") || upper.starts_with("COPYING")
 }
 
+fun pkg_entry_name(entry: String) -> String {
+    mut start: u64 = entry.len()
+    while start > 0 {
+        b := entry.byte_at(start - 1) as u64
+        when b == 47 || b == 92 {
+            break
+        }
+        start -= 1
+    }
+    return entry.slice(start, entry.len())
+}
+
 fun copy_tree(from: String, to: String) -> Result<u64, String> {
     when !f_create_dir_all(to.clone()) {
         mut message := String("error[R0438]: cannot create ")
@@ -909,15 +921,21 @@ fun copy_tree(from: String, to: String) -> Result<u64, String> {
         return Result::Err(message)
     }
     mut total: u64 = 0
-    for name in f_read_dir(from.clone()) {
+    for raw_name in f_read_dir(from.clone()) {
+        name := pkg_entry_name(raw_name.clone())
         when name.starts_with(".") {
             continue
         }
-        source := manifest::join_path(from.clone(), name.clone())
+        source := manifest::join_path(from.clone(), raw_name.clone())
         when is_symlink(source.clone()) {
             continue
         }
         target := manifest::join_path(to.clone(), name.clone())
+        when source == target {
+            mut message := String("error[R0438]: copy_tree source equals target: ")
+            message.append(source)
+            return Result::Err(message)
+        }
         when f_is_dir(source.clone()) {
             copied := copy_tree(source, target)
             when copied.is_err() {
@@ -981,9 +999,10 @@ fun pack(project: String, package: Package) -> Result<String, String> {
     when !f_copy_file(join(project.clone(), "ryn.yaml"), join(root.clone(), "ryn.yaml")) {
         return Result::Err(String("error[R0438]: cannot copy ryn.yaml"))
     }
-    for name in f_read_dir(project.clone()) {
-        entry := manifest::join_path(project.clone(), name.clone())
-        when f_is_file(entry.clone()) && starts_with_any_upper(name.clone()) {
+    for raw_name in f_read_dir(project.clone()) {
+        name := pkg_entry_name(raw_name.clone())
+        entry := manifest::join_path(project.clone(), raw_name.clone())
+        when !f_is_dir(entry.clone()) && f_is_file(entry.clone()) && starts_with_any_upper(name.clone()) {
             kept := f_copy_file(entry, manifest::join_path(root.clone(), name))
         }
     }

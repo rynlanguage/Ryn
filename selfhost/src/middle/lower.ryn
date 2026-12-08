@@ -2270,18 +2270,39 @@ extend Lowering {
     }
 
     fun struct_id(self, name: String) -> Result<u64, String> {
+        when !self.module.is_empty() && !name.contains("::") {
+            mod_scoped := qualified_in(self.module.clone(), name.clone())
+            when !mod_scoped.is_empty() {
+                found_mod := self.struct_index.get(mod_scoped)
+                when found_mod.is_some() {
+                    return Result::Ok(found_mod.unwrap())
+                }
+            }
+        }
+        when !self.scope_path.is_empty() && !name.contains("::") {
+            scoped := qualified_in(self.scope_path.clone(), name.clone())
+            when !scoped.is_empty() {
+                found_scoped := self.struct_index.get(scoped)
+                when found_scoped.is_some() {
+                    return Result::Ok(found_scoped.unwrap())
+                }
+            }
+        }
+        // A module alias names the structure too: `lexer::Token`, `vk::Buffer`.
+        aliased := self.named_word(name.clone())
+        when aliased.is_ok() && struct_id_of(aliased.unwrap()).is_some() {
+            return Result::Ok(struct_id_of(aliased.unwrap()).unwrap())
+        }
         found := self.struct_index.get(name.clone())
         when found.is_some() {
             return Result::Ok(found.unwrap())
         }
-        // A module alias names the structure too: `lexer::Token`.
-        aliased := self.named_word(name.clone())
-        when aliased.is_ok() && struct_id_of(aliased.unwrap()).is_some() {
-            return Result::Ok(struct_id_of(self.named_word(name)?).unwrap())
-        }
         qualified := qualified_in(self.scope_path.clone(), name)
         when !qualified.is_empty() {
-            return self.struct_id(qualified)
+            found_q := self.struct_index.get(qualified)
+            when found_q.is_some() {
+                return Result::Ok(found_q.unwrap())
+            }
         }
         return Result::Err(unsupported("unknown structure"))
     }
@@ -5079,7 +5100,10 @@ extend Lowering {
     // The type of the expression a function returns, with its parameters as the visible locals.
     fun expression_function_type(mut self, parameters: Vec<u64>, types: Vec<String>, value: u64, module: String, name: String) -> Result<String, String> {
         saved := self.visible
-        self.scope_path = declaration_namespace(name, module)
+        saved_scope := self.scope_path.clone()
+        saved_mod := self.module.clone()
+        self.scope_path = declaration_namespace(name, module.clone())
+        self.module = module
         mut at: u64 = 0
         while at < parameters.len() {
             self.declare(Local { name: self.program.parameters[parameters[at]].name.clone(), slot: 0, ty: types[at].clone(), mutable: false })
@@ -5087,7 +5111,8 @@ extend Lowering {
         }
         inferred := self.infer(value)
         self.visible = saved
-        self.scope_path = String("")
+        self.scope_path = saved_scope
+        self.module = saved_mod
         when inferred.is_err() {
             return inferred
         }
@@ -5159,6 +5184,24 @@ extend Lowering {
         found := self.signature_map.get(name.clone())
         when found.is_some() {
             return Result::Ok(found.unwrap())
+        }
+        when !self.module.is_empty() {
+            mut mod_scoped := self.module.clone()
+            mod_scoped.append("::")
+            mod_scoped.append(name.clone())
+            mod_alias := self.alias_index.get(mod_scoped)
+            when mod_alias.is_some() {
+                return Result::Ok(self.alias_targets[mod_alias.unwrap()])
+            }
+        }
+        when !self.scope_path.is_empty() {
+            mut scoped := self.scope_path.clone()
+            scoped.append("::")
+            scoped.append(name.clone())
+            scoped_alias := self.alias_index.get(scoped)
+            when scoped_alias.is_some() {
+                return Result::Ok(self.alias_targets[scoped_alias.unwrap()])
+            }
         }
         alias := self.alias_index.get(name)
         when alias.is_some() {
@@ -8066,6 +8109,15 @@ extend Lowering {
     }
 
     fun named_word(self, name: String) -> Result<String, String> {
+        when !self.module.is_empty() {
+            mut mod_qualified := self.module.clone()
+            mod_qualified.append("::")
+            mod_qualified.append(name.clone())
+            found_mod := self.type_word_of(mod_qualified)
+            when found_mod.is_ok() {
+                return found_mod
+            }
+        }
         qualified := qualified_in(self.scope_path.clone(), name.clone())
         when !qualified.is_empty() {
             found := self.type_word_of(qualified)
@@ -8323,6 +8375,12 @@ extend Lowering {
         mut struct_position: u64 = 0
         while struct_position < self.program.structs.len() {
             definition := self.program.struct_defs[self.program.structs[struct_position]]
+            when !definition.module_path.is_empty() && !definition.name.contains("::") {
+                mut qualified := definition.module_path.clone()
+                qualified.append("::")
+                qualified.append(definition.name.clone())
+                self.register_type(qualified, struct_word(struct_position))
+            }
             self.register_type(definition.name.clone(), struct_word(struct_position))
             struct_position += 1
         }
@@ -8332,6 +8390,12 @@ extend Lowering {
             when !definition.type_parameters.is_empty() {
                 return Result::Err(unsupported("generic enum"))
             }
+            when !definition.module_path.is_empty() && !definition.name.contains("::") {
+                mut qualified := definition.module_path.clone()
+                qualified.append("::")
+                qualified.append(definition.name.clone())
+                self.register_type(qualified, join(words2(String("Enum"), num(enum_position))))
+            }
             self.register_type(definition.name.clone(), join(words2(String("Enum"), num(enum_position))))
             enum_position += 1
         }
@@ -8339,6 +8403,8 @@ extend Lowering {
         mut alias_position: u64 = 0
         while alias_position < self.program.type_aliases.len() {
             alias := self.program.alias_defs[self.program.type_aliases[alias_position]]
+            self.scope_path = declaration_namespace(alias.name.clone(), alias.module_path.clone())
+            self.module = alias.module_path.clone()
             // A generic alias is expanded where it is used; only plain aliases name a type.
             when alias.type_parameters.is_empty() {
                 target := self.resolve(alias.ty)?
@@ -8346,6 +8412,8 @@ extend Lowering {
             }
             alias_position += 1
         }
+        self.scope_path = String("")
+        self.module = String("")
         mut structs: Vec<StructInfo> = Vec()
         // The by-value structure fields, grouped by their structure, for the cycle check after the loop.
         mut struct_names: Vec<String> = Vec()
@@ -8358,6 +8426,7 @@ extend Lowering {
         while struct_index < self.program.structs.len() {
             definition := self.program.struct_defs[self.program.structs[struct_index]]
             self.scope_path = declaration_namespace(definition.name.clone(), definition.module_path.clone())
+            self.module = definition.module_path.clone()
             // `derive` adds generated functions to the IR, which this subset does not write yet.
             when !definition.type_parameters.is_empty() {
                 return Result::Err(unsupported("structure with generics"))
@@ -8477,6 +8546,7 @@ extend Lowering {
         while enum_index < self.program.enums.len() {
             definition := self.program.enum_defs[self.program.enums[enum_index]]
             self.scope_path = declaration_namespace(definition.name.clone(), definition.module_path.clone())
+            self.module = definition.module_path.clone()
             mut variant_names: Vec<String> = Vec()
             mut variant_counts: Vec<u64> = Vec()
             mut field_types: Vec<String> = Vec()
@@ -8500,8 +8570,18 @@ extend Lowering {
         self.structs = structs
         mut struct_at: u64 = 0
         while struct_at < self.structs.len() {
-            when !self.struct_index.contains_key(self.structs[struct_at].name.clone()) {
-                self.struct_index.insert(self.structs[struct_at].name.clone(), struct_at)
+            smod := self.structs[struct_at].module_path.clone()
+            sname := self.structs[struct_at].name.clone()
+            when !smod.is_empty() && !sname.contains("::") {
+                mut qualified := smod
+                qualified.append("::")
+                qualified.append(sname.clone())
+                when !self.struct_index.contains_key(qualified.clone()) {
+                    self.struct_index.insert(qualified, struct_at)
+                }
+            }
+            when !self.struct_index.contains_key(sname.clone()) {
+                self.struct_index.insert(sname, struct_at)
             }
             struct_at += 1
         }
@@ -8533,6 +8613,7 @@ extend Lowering {
 
             // A signature names types as its function's namespace does, as the body does.
             self.scope_path = declaration_namespace(definition.name.clone(), definition.module_path.clone())
+            self.module = definition.module_path.clone()
             mut params: Vec<String> = Vec()
             mut parameter_index: u64 = 0
             while parameter_index < definition.parameters.len() {
@@ -8730,27 +8811,55 @@ extend Lowering {
             when import.alias.is_some() {
                 alias = import.alias.unwrap()
             }
+            mut prefix := import.module_path.clone()
+            when !prefix.is_empty() {
+                prefix.append("::")
+            }
             mut position: u64 = 0
             for struct_index in self.program.structs.clone() {
                 definition := self.program.struct_defs[struct_index]
-                when definition.public && definition.name == module_path { self.register_type(alias.clone(), struct_word(position)) }
+                when definition.public && definition.name == module_path {
+                    when !prefix.is_empty() {
+                        mut single_name := prefix.clone()
+                        single_name.append(alias.clone())
+                        self.register_type(single_name, struct_word(position))
+                    }
+                    self.register_type(alias.clone(), struct_word(position))
+                }
                 when definition.public && definition.module_path == module_path {
-                    mut alias_name := alias.clone()
-                    alias_name.append("::")
-                    alias_name.append(definition.name.clone())
-                    self.register_type(alias_name, struct_word(position))
+                    mut global_alias := alias.clone()
+                    global_alias.append("::")
+                    global_alias.append(definition.name.clone())
+                    when !prefix.is_empty() {
+                        mut alias_name := prefix.clone()
+                        alias_name.append(global_alias.clone())
+                        self.register_type(alias_name, struct_word(position))
+                    }
+                    self.register_type(global_alias, struct_word(position))
                 }
                 position += 1
             }
             mut enum_position: u64 = 0
             for enum_index in self.program.enums.clone() {
                 definition := self.program.enum_defs[enum_index]
-                when definition.public && definition.name == module_path { self.register_type(alias.clone(), join(words2(String("Enum"), num(enum_position)))) }
+                when definition.public && definition.name == module_path {
+                    when !prefix.is_empty() {
+                        mut single_name := prefix.clone()
+                        single_name.append(alias.clone())
+                        self.register_type(single_name, join(words2(String("Enum"), num(enum_position))))
+                    }
+                    self.register_type(alias.clone(), join(words2(String("Enum"), num(enum_position))))
+                }
                 when definition.public && definition.module_path == module_path {
-                    mut alias_name := alias.clone()
-                    alias_name.append("::")
-                    alias_name.append(definition.name.clone())
-                    self.register_type(alias_name, join(words2(String("Enum"), num(enum_position))))
+                    mut global_alias := alias.clone()
+                    global_alias.append("::")
+                    global_alias.append(definition.name.clone())
+                    when !prefix.is_empty() {
+                        mut alias_name := prefix.clone()
+                        alias_name.append(global_alias.clone())
+                        self.register_type(alias_name, join(words2(String("Enum"), num(enum_position))))
+                    }
+                    self.register_type(global_alias, join(words2(String("Enum"), num(enum_position))))
                 }
                 enum_position += 1
             }
@@ -8794,10 +8903,18 @@ extend Lowering {
                     when self.signatures[function_id].name.ends_with("#method") {
                         alias_name.append("#method")
                     }
-                    when self.signature_exact(alias_name.clone()).is_err() {
-                        when !self.alias_index.contains_key(alias_name.clone()) {
-                            self.alias_index.insert(alias_name.clone(), self.alias_names.len())
+                    when !import.module_path.is_empty() {
+                        mut scoped_alias := import.module_path.clone()
+                        scoped_alias.append("::")
+                        scoped_alias.append(alias_name.clone())
+                        when !self.alias_index.contains_key(scoped_alias.clone()) {
+                            self.alias_index.insert(scoped_alias.clone(), self.alias_names.len())
+                            self.alias_names.push(scoped_alias)
+                            self.alias_targets.push(function_id)
                         }
+                    }
+                    when !self.alias_index.contains_key(alias_name.clone()) && self.signature_map.get(alias_name.clone()).is_none() {
+                        self.alias_index.insert(alias_name.clone(), self.alias_names.len())
                         self.alias_names.push(alias_name)
                         self.alias_targets.push(function_id)
                     }
@@ -12575,26 +12692,47 @@ extend Lowering {
         mut structure_names: Map<String, bool> = Map<String, bool>()
         for index in self.program.structs.clone() {
             definition := self.program.struct_defs[index]
-            when structure_names.contains_key(definition.name.clone()) {
+            mut key := definition.name.clone()
+            when !definition.module_path.is_empty() && !key.contains("::") {
+                mut q := definition.module_path.clone()
+                q.append("::")
+                q.append(key.clone())
+                key = q
+            }
+            when structure_names.contains_key(key.clone()) {
                 found.push(duplicate_structure_error(definition.name.clone(), definition.span.start, definition.span.end))
             } else {
-                structure_names.insert(definition.name.clone(), true)
+                structure_names.insert(key, true)
             }
         }
         mut enum_names: Map<String, bool> = Map<String, bool>()
         for index in self.program.enums.clone() {
             definition := self.program.enum_defs[index]
-            when enum_names.contains_key(definition.name.clone()) {
+            mut key := definition.name.clone()
+            when !definition.module_path.is_empty() && !key.contains("::") {
+                mut q := definition.module_path.clone()
+                q.append("::")
+                q.append(key.clone())
+                key = q
+            }
+            when enum_names.contains_key(key.clone()) {
                 found.push(duplicate_enum_error(definition.name.clone(), definition.span.start, definition.span.end))
-            } else when structure_names.contains_key(definition.name.clone()) {
+            } else when structure_names.contains_key(key.clone()) {
                 found.push(enum_named_as_structure_error(definition.name.clone(), definition.span.start, definition.span.end))
             } else {
-                enum_names.insert(definition.name.clone(), true)
+                enum_names.insert(key, true)
             }
         }
         for index in self.program.structs.clone() {
             definition := self.program.struct_defs[index]
-            when enum_names.contains_key(definition.name.clone()) {
+            mut key := definition.name.clone()
+            when !definition.module_path.is_empty() && !key.contains("::") {
+                mut q := definition.module_path.clone()
+                q.append("::")
+                q.append(key.clone())
+                key = q
+            }
+            when enum_names.contains_key(key) {
                 found.push(structure_named_as_enum_error(definition.name.clone(), definition.span.start, definition.span.end))
             }
         }
@@ -12624,6 +12762,7 @@ extend Lowering {
         for index in self.program.functions.clone() {
             definition := self.program.function_defs[index]
             self.scope_path = declaration_namespace(definition.name.clone(), definition.module_path.clone())
+            self.module = definition.module_path.clone()
             for parameter_index in definition.parameters.clone() {
                 parameter := self.program.parameters[parameter_index]
                 resolved := self.resolve(parameter.ty)

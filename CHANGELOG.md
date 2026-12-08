@@ -4,6 +4,20 @@ All notable changes to Ryn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses a `0.x` version
 sequence: minor releases may change language details while the compiler is pre-1.0.
 
+## [0.1.15] — 2026-12-08 — Package isolation, auto-lock, Windows fixes & codegen optimizations
+
+- Compiler & module system:
+  - Cross-module and cross-package isolation for `struct`, `enum`, type aliases, and function aliases (`selfhost/src/middle/lower.ryn`, `selfhost/src/middle/ast.ryn`, `selfhost/src/rync.ryn`): packages exporting matching type or module names (e.g. `rynix` and `rgpu`) can now be used together without `R0220` or alias collisions.
+- Codegen optimizations (`selfhost/src/back/gen.ryn`):
+  - Added `RBX` as a 5th callee-saved register for hot locals (`r12`–`r15`, `rbx`).
+  - Added unsigned power-of-two `Rem` (`%=`) strength reduction in registers (`and reg, mask`).
+  - Raised leaf inlining limit from 32 to 48 IR nodes.
+- CLI & Windows fixes:
+  - Automatic `ryn.lock` creation and stale-lock refresh on `ryn check`, `ryn build`, `ryn run`, `ryn test`, `ryn bench`, and `ryn asm`.
+  - Fixed `ryn test` / `ryn fmt` directory collection and self-package resolution on Windows (`fs::is_dir` before `fs::is_file`, `\`-aware basename).
+  - Fixed `ryn publish` archive staging on Windows (`pkg_entry_name` + self-copy guard in `selfhost/src/driver/pkg.ryn`).
+  - Fixed `install.ps1` self-update when `ryn.exe` is locked by a running process on Windows.
+
 ## [0.1.14] — 2026-12-08 — Windows parity, stdlib expansion, fmt, test & sugar
 
 - CLI tooling:

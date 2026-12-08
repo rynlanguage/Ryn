@@ -852,7 +852,7 @@ fun build_listing(input: ir::IrProgram, executable: bool, libc: bool, windows: b
         inline_slots: Vec(),
         inline_cells: Vec(),
         inline_nodes: 0,
-        inline_limit: 32,
+        inline_limit: 48,
         inline_locals: false,
         inline_exits: Vec(),
         inline_kinds: Vec(),
@@ -2176,11 +2176,14 @@ extend Gen {
                 return
             }
             chosen := best - 1
-            mut register: u64 = 12
+            mut candidate_at: u64 = 0
             mut placed: bool = false
-            while register < 16 && !placed {
+            while candidate_at < 5 && !placed {
+                mut register: u64 = 12 + candidate_at
+                when candidate_at == 4 {
+                    register = x64::Reg::RBX
+                }
                 mut free: bool = true
-                other: u64 = 0
                 mut scan: u64 = 0
                 while scan < count && free {
                     when self.slot_reg[scan] == register && self.live_overlap(chosen, scan) {
@@ -2190,28 +2193,27 @@ extend Gen {
                 }
                 when free {
                     placed = true
+                    mut saved: bool = false
+                    mut at: u64 = 0
+                    while at < self.saved_regs.len() {
+                        when self.saved_regs[at] == register {
+                            saved = true
+                        }
+                        at += 1
+                    }
+                    when !saved {
+                        cell := self.scratch(1)
+                        self.saved_regs.push(register)
+                        self.saved_cells.push(cell)
+                        asm.store(8, register, x64::Reg::RBP, slot_disp(cell))
+                    }
+                    self.slot_reg.set(chosen, register)
                 } else {
-                    register += 1
+                    candidate_at += 1
                 }
             }
             when !placed {
                 rejected.set(chosen, true)
-            } else {
-                self.slot_reg.set(chosen, register)
-                mut saved: bool = false
-                mut at: u64 = 0
-                while at < self.saved_regs.len() {
-                    when self.saved_regs[at] == register {
-                        saved = true
-                    }
-                    at += 1
-                }
-                when !saved {
-                    cell := self.scratch(1)
-                    self.saved_regs.push(register)
-                    self.saved_cells.push(cell)
-                    asm.store(8, register, x64::Reg::RBP, slot_disp(cell))
-                }
             }
         }
     }
@@ -3163,6 +3165,14 @@ extend Gen {
             bits := known.unwrap() as i64
             when bits >= (0 as i64) - 2147483648 && bits <= 2147483647 {
                 asm.imul_ri(target, target, bits)
+                return Option::Some(true)
+            }
+        }
+        when op == "Rem" && known.is_some() {
+            amount := known.unwrap()
+            signed := is_signed_word(self.word(ty))
+            when !signed && amount >= 2 && (amount & (amount - 1)) == 0 && (amount - 1) <= 2147483647 {
+                asm.alu_ri(4, target, (amount - 1) as i64)
                 return Option::Some(true)
             }
         }

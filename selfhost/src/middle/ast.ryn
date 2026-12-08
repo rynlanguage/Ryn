@@ -220,6 +220,7 @@ pub struct StructDef {
 pub struct UseDecl {
     pub path: Vec<String>,
     pub alias: Option<String>,
+    pub module_path: String,
     pub span: Span,
 }
 
@@ -543,7 +544,7 @@ extend Decoder {
         span := self.span()?
         alias := self.optional_string()?
         index := self.use_decls.len()
-        self.use_decls.push(UseDecl { path: path, alias: alias, span: span })
+        self.use_decls.push(UseDecl { path: path, alias: alias, module_path: String(""), span: span })
         return Result::Ok(index)
     }
 

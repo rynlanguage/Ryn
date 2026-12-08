@@ -702,6 +702,16 @@ fun rync_assign_modules(compilation: Compilation, parsed: ast::Program) -> Resul
         }
         a += 1
     }
+    mut u: u64 = 0
+    while u < program.use_decls.len() {
+        segment := rync_segment_of(segments.clone(), program.use_decls[u].span.start)
+        when segment.is_some() {
+            mut decl := program.use_decls[u]
+            decl.module_path = modules[segment.unwrap()].clone()
+            program.use_decls.set(u, decl)
+        }
+        u += 1
+    }
     return Result::Ok(program)
 }
 
@@ -1234,7 +1244,20 @@ fun rync_frontend(units: Vec<Unit>, recovering: bool, library: bool) -> Result<C
     when desugared.is_err() {
         return Result::Err(compilation.stage_failure(desugared.unwrap_err()))
     }
-    lowered := lower::lower_recovering_with(desugared.unwrap(), !env::get("RYN_LOWER_ALL").is_empty(), library)
+    mut final_program := desugared.unwrap()
+    when !single {
+        mut u: u64 = 0
+        while u < final_program.use_decls.len() {
+            seg := rync_segment_of(compilation.segments.clone(), final_program.use_decls[u].span.start)
+            when seg.is_some() {
+                mut decl := final_program.use_decls[u]
+                decl.module_path = compilation.units[compilation.segments[seg.unwrap()].unit].module_path.clone()
+                final_program.use_decls.set(u, decl)
+            }
+            u += 1
+        }
+    }
+    lowered := lower::lower_recovering_with(final_program, !env::get("RYN_LOWER_ALL").is_empty(), library)
     clock = rync_tick("lower", clock)
     when lowered.is_err() {
         return Result::Err(compilation.stage_failure(lowered.unwrap_err()))

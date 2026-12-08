@@ -45,11 +45,11 @@ fun ryn_ends_with(text: String, suffix: str) -> bool {
 // The last component of a path, ignoring trailing slashes.
 fun ryn_base_name(path: String) -> String {
     mut end := path.len()
-    while end > 1 && (path.byte_at(end - 1) as u64) == 47 {
+    while end > 1 && ((path.byte_at(end - 1) as u64) == 47 || (path.byte_at(end - 1) as u64) == 92) {
         end -= 1
     }
     mut start := end
-    while start > 0 && (path.byte_at(start - 1) as u64) != 47 {
+    while start > 0 && (path.byte_at(start - 1) as u64) != 47 && (path.byte_at(start - 1) as u64) != 92 {
         start -= 1
     }
     return path.slice(start, end)
@@ -195,13 +195,25 @@ fun ryn_dependencies(project: String) -> Vec<String> {
     when pkg::uses_registry(directory.clone()) && !fs::is_file(manifest::join_path(directory.clone(), String("ryn.lock"))) {
         written := pkg::write_lock(directory.clone())
         when written.is_err() {
-            eprint("{}", written.unwrap_err())
+            eprint("{}\n", written.unwrap_err())
+            none.push(String("!"))
             return none
         }
         path := written.unwrap()
         eprint("note: created {}\n", path)
     }
-    resolved := pkg::dependency_directories(directory)
+    mut resolved := pkg::dependency_directories(directory.clone())
+    when resolved.is_err() && resolved.unwrap_err().starts_with("error[R0431]:") {
+        written := pkg::write_lock(directory.clone())
+        when written.is_err() {
+            eprint("{}\n", written.unwrap_err())
+            none.push(String("!"))
+            return none
+        }
+        path := written.unwrap()
+        eprint("note: updated {}\n", path)
+        resolved = pkg::dependency_directories(directory)
+    }
     when resolved.is_err() {
         eprint("{}\n", resolved.unwrap_err())
         none.push(String("!"))
@@ -721,7 +733,7 @@ fun main() -> i32 {
         return 0
     }
     when command == "-V" || command == "--version" || command == "version" {
-        echo "ryn 0.1.14"
+        echo "ryn 0.1.15"
         return 0
     }
     when command == "bench" {
@@ -921,22 +933,21 @@ fun ryn_collect_ryn_files(root: String) -> Vec<String> {
     while at < pending.len() {
         path := pending[at].clone()
         at += 1
-        when fs::is_file(path.clone()) {
-            when path.ends_with(".ryn") {
-                out.push(path)
+        when fs::is_dir(path.clone()) {
+            base := ryn_base_name(path.clone())
+            when base == "build" || base == ".ryn" || base == ".git" {
+                continue
+            }
+            entries := fs::read_dir(path.clone())
+            mut ei: u64 = 0
+            while ei < entries.len() {
+                pending.push(manifest::join_path(path.clone(), entries[ei].clone()))
+                ei += 1
             }
             continue
         }
-        when !fs::is_dir(path.clone()) {
-            continue
-        }
-        base := ryn_base_name(path.clone())
-        when base == "build" || base == ".ryn" || base == ".git" {
-            continue
-        }
-        entries := read_dir(path)
-        for entry in entries {
-            pending.push(entry)
+        when fs::is_file(path.clone()) && path.ends_with(".ryn") {
+            out.push(path)
         }
     }
     return out
@@ -1101,7 +1112,7 @@ fun ryn_test() -> i32 {
         return ryn_fail(msg)
     }
     mut files := Vec<String>()
-    when fs::is_file(target.clone()) {
+    when !fs::is_dir(target.clone()) && fs::is_file(target.clone()) {
         files.push(target.clone())
     } else {
         src_dir := manifest::join_path(target.clone(), String("src"))
@@ -1118,11 +1129,30 @@ fun ryn_test() -> i32 {
         }
     }
 
-    mut packages := Vec<String>()
+    mut project_dir := String("")
     when fs::is_dir(target.clone()) && fs::is_file(manifest::join_path(target.clone(), String("ryn.yaml"))) {
-        packages = ryn_dependencies(target.clone())
+        project_dir = target.clone()
+    } else {
+        found_proj := manifest::project_for_source(target.clone())
+        when found_proj.is_some() {
+            project_dir = found_proj.unwrap()
+        }
+    }
+
+    mut packages := Vec<String>()
+    when !project_dir.is_empty() {
+        packages = ryn_dependencies(project_dir.clone())
         when packages.len() == 1 {
             return 1
+        }
+        yaml_opt := try_read_file(manifest::join_path(project_dir.clone(), String("ryn.yaml")))
+        when yaml_opt.is_some() {
+            mf := manifest::read_manifest(yaml_opt.unwrap())
+            src_pkg := manifest::join_path(project_dir.clone(), String("src"))
+            when !mf.name.is_empty() && fs::is_dir(src_pkg.clone()) {
+                packages.push(mf.name)
+                packages.push(src_pkg)
+            }
         }
     }
 
