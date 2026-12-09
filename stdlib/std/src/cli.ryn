@@ -1,0 +1,153 @@
+// Ergonomic command-line parser for Ryn (`std::cli`).
+// Supports --flags, --key=value, --key value, positional arguments, subcommands, and `--` separator.
+use std::args
+
+pub struct CliOption {
+    pub key: String,
+    pub value: String,
+}
+
+pub struct Cli {
+    pub flags: Vec<String>,
+    pub options: Vec<CliOption>,
+    pub positionals: Vec<String>,
+}
+
+extend Cli {
+    pub fun from_args() -> Cli {
+        return Cli::parse(args::all())
+    }
+
+    pub fun parse(raw: Vec<String>) -> Cli {
+        mut flags := Vec<String>()
+        mut options := Vec<CliOption>()
+        mut positionals := Vec<String>()
+        mut only_pos := false
+        mut i: u64 = 0
+        n := raw.len()
+        while i < n {
+            cur := raw[i].clone()
+            when only_pos {
+                positionals.push(cur)
+                i += 1
+            } else when cur == "--" {
+                only_pos = true
+                i += 1
+            } else when cur.starts_with("-") && cur.len() > (1 as u64) {
+                mut eq_pos: i64 = -1
+                mut j: u64 = 0
+                while j < cur.len() {
+                    when cur.byte_at(j) == (61 as u8) {
+                        eq_pos = j as i64
+                        break
+                    }
+                    j += 1
+                }
+                when eq_pos >= 0 {
+                    ep := eq_pos as u64
+                    k := cur.slice(0, ep)
+                    v := cur.slice(ep + 1, cur.len())
+                    options.push(CliOption { key: k, value: v })
+                    i += 1
+                } else {
+                    flags.push(cur.clone())
+                    when i + 1 < n && !raw[i + 1].starts_with("-") {
+                        options.push(CliOption { key: cur, value: raw[i + 1].clone() })
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                }
+            } else {
+                positionals.push(cur)
+                i += 1
+            }
+        }
+        return Cli {
+            flags: flags,
+            options: options,
+            positionals: positionals,
+        }
+    }
+
+    pub fun has(self, flag: str) -> bool {
+        mut i: u64 = 0
+        while i < self.flags.len() {
+            when self.flags[i] == flag { return true }
+            i += 1
+        }
+        i = 0
+        while i < self.options.len() {
+            when self.options[i].key == flag { return true }
+            i += 1
+        }
+        return false
+    }
+
+    pub fun get(self, key: str) -> Option<String> {
+        mut i: u64 = 0
+        while i < self.options.len() {
+            when self.options[i].key == key {
+                return Option::Some(self.options[i].value.clone())
+            }
+            i += 1
+        }
+        return Option::None
+    }
+
+    pub fun get_or(self, key: str, fallback: str) -> String {
+        v := self.get(key)
+        when v.is_some() { return v.unwrap() }
+        return String(fallback)
+    }
+
+    pub fun get_i32(self, key: str, fallback: i32) -> i32 {
+        v := self.get(key)
+        when v.is_none() { return fallback }
+        parsed := v.unwrap().try_to_i32()
+        when parsed.is_some() { return parsed.unwrap() }
+        return fallback
+    }
+
+    pub fun subcommand(self) -> Option<String> {
+        when self.positionals.len() == (0 as u64) {
+            return Option::None
+        }
+        return Option::Some(self.positionals[0].clone())
+    }
+
+    pub fun positional(self, index: u64) -> Option<String> {
+        when index >= self.positionals.len() {
+            return Option::None
+        }
+        return Option::Some(self.positionals[index].clone())
+    }
+
+    pub fun positional_count(self) -> u64 {
+        return self.positionals.len()
+    }
+
+    pub fun wants_help(self) -> bool {
+        return self.has("-h") || self.has("--help")
+    }
+}
+
+#[test]
+fun test_cli_parser() {
+    mut raw := Vec<String>()
+    raw.push(String("serve"))
+    raw.push(String("--port=8080"))
+    raw.push(String("--host"))
+    raw.push(String("0.0.0.0"))
+    raw.push(String("--release"))
+    raw.push(String("--"))
+    raw.push(String("--literal-arg"))
+
+    c := Cli::parse(raw)
+    assert(c.subcommand().unwrap() == "serve")
+    assert(c.get_i32("--port", 80) == 8080)
+    assert(c.get_or("--host", "127.0.0.1") == "0.0.0.0")
+    assert(c.has("--release"))
+    assert(!c.wants_help())
+    assert(c.positional(1 as u64).unwrap() == "--literal-arg")
+}

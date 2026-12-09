@@ -4,6 +4,13 @@ All notable changes to Ryn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses a `0.x` version
 sequence: minor releases may change language details while the compiler is pre-1.0.
 
+## [0.1.19] — 2026-12-09 — Standard library: std::uuid, std::log, std::cli
+
+- Standard library (`stdlib/std/src/`):
+  - Added `std::uuid` (`Uuid::v4`, `Uuid::from_seed`, `Uuid::parse`, `Uuid::is_valid`, `to_string`).
+  - Added `std::log` (`Logger`, `TRACE`/`DEBUG`/`INFO`/`WARN`/`ERROR`/`OFF`, ANSI colors, monotonic timestamps, global helpers).
+  - Added `std::cli` (`Cli::from_args`, `Cli::parse`, `--flag`, `--key=val`, `--key val`, positionals, subcommands, `--` separator).
+
 ## [0.1.18] — 2026-12-08 — Package publish fix & language ergonomics
 
 - Parser & interpolation (`selfhost/src/frontend/parser.ryn`, `selfhost/src/middle/lower.ryn`):

@@ -1,0 +1,143 @@
+// RFC 4122 UUID v4 generation, parsing, and formatting.
+use std::rng
+use std::time
+
+pub struct Uuid {
+    pub hi: u64,
+    pub lo: u64,
+}
+
+fun hex_digit(nibble: u64) -> char {
+    d := (nibble & (15 as u64)) as u32
+    when d < (10 as u32) {
+        return char_from_u32((48 as u32) + d)
+    }
+    return char_from_u32((97 as u32) + (d - (10 as u32)))
+}
+
+fun parse_hex_nibble(b: u8) -> i32 {
+    when b >= (48 as u8) && b <= (57 as u8) { return (b - (48 as u8)) as i32 }
+    when b >= (97 as u8) && b <= (102 as u8) { return (b - (97 as u8) + (10 as u8)) as i32 }
+    when b >= (65 as u8) && b <= (70 as u8) { return (b - (65 as u8) + (10 as u8)) as i32 }
+    return -1
+}
+
+fun push_hex_u64(out: &mut String, val: u64, start_nibble: i32, count: i32) {
+    mut k: i32 = 0
+    while k < count {
+        shift := ((start_nibble - k) * 4) as u32
+        out.push(hex_digit(val >> shift))
+        k += 1
+    }
+}
+
+fun set_v4_bits(raw_hi: u64, raw_lo: u64) -> Uuid {
+    // Version 4: bits 12..15 of hi = 0100; Variant 1: top 2 bits of lo = 10
+    hi := (raw_hi & (18446744073709486095 as u64)) | (16384 as u64)
+    lo := (raw_lo & (4611686018427387903 as u64)) | (9223372036854775808 as u64)
+    return Uuid { hi: hi, lo: lo }
+}
+
+extend Uuid {
+    pub fun nil() -> Uuid {
+        return Uuid { hi: 0 as u64, lo: 0 as u64 }
+    }
+
+    pub fun from_u64(hi: u64, lo: u64) -> Uuid {
+        return Uuid { hi: hi, lo: lo }
+    }
+
+    pub fun from_seed(seed: u64) -> Uuid {
+        mut r := rng::Rng::new(seed)
+        a := r.next_u64()
+        b := r.next_u64()
+        return set_v4_bits(a, b)
+    }
+
+    pub fun v4() -> Uuid {
+        t1 := (time::monotonic() * 1000000000.0) as u64
+        t2 := (time::unix() * 1000000.0) as u64
+        mut r := rng::Rng::new(t1 ^ (t2 * (6364136223846793005 as u64)))
+        a := r.next_u64()
+        b := r.next_u64() ^ (t1 << (17 as u32))
+        return set_v4_bits(a, b)
+    }
+
+    pub fun parse(text: str) -> Option<Uuid> {
+        s := String(text).trim()
+        n := s.len()
+        when n != (36 as u64) && n != (32 as u64) {
+            return Option::None
+        }
+        mut hi: u64 = 0
+        mut lo: u64 = 0
+        mut digits: i32 = 0
+        mut i: u64 = 0
+        while i < n {
+            b := s.byte_at(i)
+            when n == (36 as u64) && (i == (8 as u64) || i == (13 as u64) || i == (18 as u64) || i == (23 as u64)) {
+                when b != (45 as u8) {
+                    return Option::None
+                }
+            } else {
+                nib := parse_hex_nibble(b)
+                when nib < 0 {
+                    return Option::None
+                }
+                when digits < 16 {
+                    hi = (hi << (4 as u32)) | (nib as u64)
+                } else {
+                    lo = (lo << (4 as u32)) | (nib as u64)
+                }
+                digits += 1
+            }
+            i += 1
+        }
+        when digits != 32 {
+            return Option::None
+        }
+        return Option::Some(Uuid { hi: hi, lo: lo })
+    }
+
+    pub fun is_valid(text: str) -> bool {
+        return Uuid::parse(text).is_some()
+    }
+
+    pub fun to_string(self) -> String {
+        mut out := String("")
+        push_hex_u64(&mut out, self.hi, 15, 8)
+        out.push('-')
+        push_hex_u64(&mut out, self.hi, 7, 4)
+        out.push('-')
+        push_hex_u64(&mut out, self.hi, 3, 4)
+        out.push('-')
+        push_hex_u64(&mut out, self.lo, 15, 4)
+        out.push('-')
+        push_hex_u64(&mut out, self.lo, 11, 12)
+        return out
+    }
+
+    pub fun is_nil(self) -> bool {
+        return self.hi == (0 as u64) && self.lo == (0 as u64)
+    }
+
+    pub fun equals(self, other: Uuid) -> bool {
+        return self.hi == other.hi && self.lo == other.lo
+    }
+}
+
+#[test]
+fun test_uuid_v4_and_parse() {
+    u := Uuid::from_seed(12345 as u64)
+    s := u.to_string()
+    assert(s.len() == (36 as u64))
+    assert(s.byte_at(14 as u64) == (52 as u8))
+    assert(Uuid::is_valid(s))
+    parsed := Uuid::parse(s).unwrap()
+    assert(parsed.equals(u))
+
+    v := Uuid::v4()
+    assert(!v.is_nil())
+    assert(Uuid::is_valid(v.to_string()))
+    assert(!Uuid::is_valid("not-a-uuid"))
+}

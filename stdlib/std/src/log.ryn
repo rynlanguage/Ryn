@@ -1,0 +1,158 @@
+// Structured leveled logging for Ryn (`std::log`).
+use std::io
+use std::time
+
+pub const TRACE: i32 = 0
+pub const DEBUG: i32 = 1
+pub const INFO: i32 = 2
+pub const WARN: i32 = 3
+pub const ERROR: i32 = 4
+pub const OFF: i32 = 5
+
+pub struct Logger {
+    pub name: String,
+    pub min_level: i32,
+    pub use_color: bool,
+    pub show_time: bool,
+}
+
+pub fun level_name(level: i32) -> String {
+    when level <= TRACE { return String("TRACE") }
+    when level == DEBUG { return String("DEBUG") }
+    when level == INFO { return String("INFO ") }
+    when level == WARN { return String("WARN ") }
+    when level == ERROR { return String("ERROR") }
+    return String("OFF  ")
+}
+
+fun ansi(code: str) -> String {
+    mut s := String("")
+    s.push(char_from_u32(27 as u32))
+    s.push('[')
+    s.append(code)
+    s.push('m')
+    return s
+}
+
+fun level_color(level: i32) -> String {
+    when level <= TRACE { return ansi("90") }
+    when level == DEBUG { return ansi("36") }
+    when level == INFO { return ansi("32") }
+    when level == WARN { return ansi("33") }
+    return ansi("31")
+}
+
+extend Logger {
+    pub fun new(name: str) -> Logger {
+        return Logger {
+            name: String(name),
+            min_level: INFO,
+            use_color: true,
+            show_time: true,
+        }
+    }
+
+    pub fun with_level(name: str, min_level: i32) -> Logger {
+        return Logger {
+            name: String(name),
+            min_level: min_level,
+            use_color: true,
+            show_time: true,
+        }
+    }
+
+    pub fun set_level(mut self, level: i32) {
+        self.min_level = level
+    }
+
+    pub fun set_color(mut self, enabled: bool) {
+        self.use_color = enabled
+    }
+
+    pub fun set_time(mut self, enabled: bool) {
+        self.show_time = enabled
+    }
+
+    pub fun format_line(self, level: i32, msg: str) -> String {
+        mut out := String("")
+        when self.show_time {
+            ms := (time::monotonic() * 1000.0) as u64
+            sec := ms / (1000 as u64)
+            rem := ms % (1000 as u64)
+            out.push('[')
+            out.append(String(sec))
+            out.push('.')
+            when rem < (100 as u64) { out.push('0') }
+            when rem < (10 as u64) { out.push('0') }
+            out.append(String(rem))
+            out.append("s] ")
+        }
+        when self.use_color {
+            out.append(level_color(level))
+        }
+        out.push('[')
+        out.append(level_name(level))
+        out.push(']')
+        when self.use_color {
+            out.append(ansi("0"))
+        }
+        when !self.name.is_empty() {
+            out.append(" [")
+            out.append(self.name.clone())
+            out.push(']')
+        }
+        out.push(' ')
+        out.append(msg)
+        return out
+    }
+
+    pub fun log(self, level: i32, msg: str) {
+        when level < self.min_level || self.min_level >= OFF {
+            return
+        }
+        line := self.format_line(level, msg)
+        when level >= WARN {
+            io::eprintln(line)
+        } else {
+            io::println(line)
+        }
+    }
+
+    pub fun trace(self, msg: str) { self.log(TRACE, msg) }
+    pub fun debug(self, msg: str) { self.log(DEBUG, msg) }
+    pub fun info(self, msg: str) { self.log(INFO, msg) }
+    pub fun warn(self, msg: str) { self.log(WARN, msg) }
+    pub fun error(self, msg: str) { self.log(ERROR, msg) }
+}
+
+pub fun debug(msg: str) {
+    l := Logger::with_level("app", DEBUG)
+    l.debug(msg)
+}
+
+pub fun info(msg: str) {
+    l := Logger::new("app")
+    l.info(msg)
+}
+
+pub fun warn(msg: str) {
+    l := Logger::new("app")
+    l.warn(msg)
+}
+
+pub fun error(msg: str) {
+    l := Logger::new("app")
+    l.error(msg)
+}
+
+#[test]
+fun test_logger_formatting_and_levels() {
+    mut l := Logger::new("minicraft")
+    l.set_color(false)
+    l.set_time(false)
+    line := l.format_line(INFO, "chunk ready")
+    assert(line == "[INFO ] [minicraft] chunk ready")
+    l.set_level(WARN)
+    l.info("suppressed")
+    l.warn("low memory")
+}
