@@ -4,6 +4,12 @@ All notable changes to Ryn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses a `0.x` version
 sequence: minor releases may change language details while the compiler is pre-1.0.
 
+## [0.1.20] — 2026-12-10 — Standard library: std::map & std::ini
+
+- Standard library (`stdlib/std/src/`):
+  - Added `std::map` (`StringMap` and `IntMap` open-addressing hash maps with automatic rehashing).
+  - Added `std::ini` (`Ini::parse`, `Ini::load`, `.ini` sections + `.env` / `export KEY=VAL`, `get`, `get_i32`, `get_bool`, `save`).
+
 ## [0.1.19] — 2026-12-09 — Standard library: std::uuid, std::log, std::cli
 
 - Standard library (`stdlib/std/src/`):

@@ -1,0 +1,157 @@
+// INI & .env configuration parser and writer for Ryn (`std::ini`).
+use std::fs
+use std::map
+
+pub struct Ini {
+    entries: map::StringMap,
+}
+
+fun strip_quotes(val: String) -> String {
+    s := val.trim()
+    n := s.len()
+    when n >= (2 as u64) {
+        a := s.byte_at(0 as u64)
+        b := s.byte_at(n - (1 as u64))
+        when (a == (34 as u8) && b == (34 as u8)) || (a == (39 as u8) && b == (39 as u8)) {
+            return s.slice(1 as u64, n - (1 as u64))
+        }
+    }
+    return s
+}
+
+fun make_key(section: String, key: String) -> String {
+    when section.is_empty() {
+        return key
+    }
+    mut out := section
+    out.push('.')
+    out.append(key)
+    return out
+}
+
+extend Ini {
+    pub fun new() -> Ini {
+        return Ini { entries: map::StringMap::new() }
+    }
+
+    pub fun parse(text: String) -> Ini {
+        mut ini := Ini::new()
+        mut current_section := String("")
+        lines := text.split("\n")
+        mut i: u64 = 0
+        while i < lines.len() {
+            mut line := lines[i].trim()
+            when !line.is_empty() && !line.starts_with("#") && !line.starts_with(";") {
+                when line.starts_with("[") && line.ends_with("]") && line.len() >= (2 as u64) {
+                    current_section = line.slice(1 as u64, line.len() - (1 as u64)).trim()
+                } else {
+                    when line.starts_with("export ") {
+                        line = line.slice(7 as u64, line.len()).trim()
+                    }
+                    mut eq_pos: i64 = -1
+                    mut j: u64 = 0
+                    while j < line.len() {
+                        when line.byte_at(j) == (61 as u8) {
+                            eq_pos = j as i64
+                            break
+                        }
+                        j += (1 as u64)
+                    }
+                    when eq_pos > 0 {
+                        ep := eq_pos as u64
+                        k := line.slice(0 as u64, ep).trim()
+                        v := strip_quotes(line.slice(ep + (1 as u64), line.len()))
+                        full := make_key(current_section.clone(), k)
+                        ini.entries.set(full, v)
+                    }
+                }
+            }
+            i += (1 as u64)
+        }
+        return ini
+    }
+
+    pub fun load(path: String) -> Option<Ini> {
+        when !fs::is_file(path.clone()) {
+            return Option::None
+        }
+        return Option::Some(Ini::parse(fs::read_file(path)))
+    }
+
+    pub fun set(mut self, section: String, key: String, value: String) {
+        self.entries.set(make_key(section, key), value)
+    }
+
+    pub fun has(self, section: String, key: String) -> bool {
+        return self.entries.has(make_key(section, key))
+    }
+
+    pub fun get(self, section: String, key: String) -> Option<String> {
+        return self.entries.get(make_key(section, key))
+    }
+
+    pub fun get_or(self, section: String, key: String, fallback: String) -> String {
+        return self.entries.get_or(make_key(section, key), fallback)
+    }
+
+    pub fun get_i32(self, section: String, key: String, fallback: i32) -> i32 {
+        v := self.get(section, key)
+        when v.is_none() { return fallback }
+        p := v.unwrap().try_to_i32()
+        when p.is_some() { return p.unwrap() }
+        return fallback
+    }
+
+    pub fun get_bool(self, section: String, key: String, fallback: bool) -> bool {
+        v := self.get(section, key)
+        when v.is_none() { return fallback }
+        s := v.unwrap().trim()
+        when s == "true" || s == "1" || s == "yes" || s == "on" { return true }
+        when s == "false" || s == "0" || s == "no" || s == "off" { return false }
+        return fallback
+    }
+
+    pub fun env(self, key: String) -> Option<String> {
+        return self.entries.get(key)
+    }
+
+    pub fun env_or(self, key: String, fallback: String) -> String {
+        return self.entries.get_or(key, fallback)
+    }
+
+    pub fun save(self, path: String) -> bool {
+        mut out := String("")
+        keys := self.entries.keys()
+        mut i: u64 = 0
+        while i < keys.len() {
+            k := keys[i].clone()
+            v := self.entries.get_or(k.clone(), "")
+            out.append(k)
+            out.append(" = ")
+            out.append(v)
+            out.push('\n')
+            i += (1 as u64)
+        }
+        return fs::write(path, out)
+    }
+}
+
+#[test]
+fun test_ini_and_dotenv() {
+    cfg_text := String("
+# comment
+PORT=8080
+export HOST=\"127.0.0.1\"
+
+[server]
+workers = 4
+tls = true
+name = 'minicraft'
+")
+    cfg := Ini::parse(cfg_text)
+    assert(cfg.env_or("PORT", "80") == "8080")
+    assert(cfg.env("HOST").unwrap() == "127.0.0.1")
+    assert(cfg.get_i32("server", "workers", 1) == 4)
+    assert(cfg.get_bool("server", "tls", false))
+    assert(cfg.get_or("server", "name", "") == "minicraft")
+}

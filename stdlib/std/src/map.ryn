@@ -1,0 +1,348 @@
+// Fast open-addressing hash maps for Ryn (`std::map`): StringMap and IntMap.
+
+const STATE_EMPTY: u8 = 0
+const STATE_USED: u8 = 1
+const STATE_TOMB: u8 = 2
+
+fun fnv1a_str(text: String) -> u64 {
+    mut h: u64 = 14695981039346656037 as u64
+    n := text.len()
+    mut i: u64 = 0
+    while i < n {
+        h = h ^ (text.byte_at(i) as u64)
+        h = h * (1099511628211 as u64)
+        i += (1 as u64)
+    }
+    return h
+}
+
+fun hash_i64(k: i64) -> u64 {
+    mut x := k as u64
+    x = (x ^ (x >> (30 as u32))) * (13787848793156543929 as u64)
+    x = (x ^ (x >> (27 as u32))) * (10723151780598845931 as u64)
+    return x ^ (x >> (31 as u32))
+}
+
+pub struct StringMap {
+    states: Vec<u8>,
+    keys_buf: Vec<String>,
+    vals_buf: Vec<String>,
+    count: u64,
+    used_slots: u64,
+    cap: u64,
+}
+
+extend StringMap {
+    pub fun with_capacity(min_cap: u64) -> StringMap {
+        mut cap: u64 = 16
+        while cap < min_cap {
+            cap = cap * (2 as u64)
+        }
+        mut states := Vec<u8>()
+        mut keys_buf := Vec<String>()
+        mut vals_buf := Vec<String>()
+        mut i: u64 = 0
+        while i < cap {
+            states.push(STATE_EMPTY)
+            keys_buf.push(String(""))
+            vals_buf.push(String(""))
+            i += (1 as u64)
+        }
+        return StringMap {
+            states: states,
+            keys_buf: keys_buf,
+            vals_buf: vals_buf,
+            count: 0 as u64,
+            used_slots: 0 as u64,
+            cap: cap,
+        }
+    }
+
+    pub fun new() -> StringMap {
+        return StringMap::with_capacity(16 as u64)
+    }
+
+    pub fun len(self) -> u64 => self.count
+    pub fun is_empty(self) -> bool => self.count == (0 as u64)
+
+    fun rehash(mut self, new_cap: u64) {
+        mut next := StringMap::with_capacity(new_cap)
+        mut i: u64 = 0
+        while i < self.cap {
+            when self.states[i] == STATE_USED {
+                next.set_internal(self.keys_buf[i].clone(), self.vals_buf[i].clone())
+            }
+            i += (1 as u64)
+        }
+        self.states = next.states
+        self.keys_buf = next.keys_buf
+        self.vals_buf = next.vals_buf
+        self.count = next.count
+        self.used_slots = next.used_slots
+        self.cap = next.cap
+    }
+
+    fun set_internal(mut self, key: String, value: String) {
+        mask := self.cap - (1 as u64)
+        mut idx := fnv1a_str(key.clone()) & mask
+        mut first_tomb: i64 = -1
+        mut step: u64 = 0
+        while step < self.cap {
+            st := self.states[idx]
+            when st == STATE_EMPTY {
+                target := when first_tomb >= 0 { first_tomb as u64 } else { idx }
+                when self.states[target] == STATE_EMPTY {
+                    self.used_slots += (1 as u64)
+                }
+                self.states.set(target, STATE_USED)
+                self.keys_buf.set(target, key)
+                self.vals_buf.set(target, value)
+                self.count += (1 as u64)
+                return
+            } else when st == STATE_TOMB {
+                when first_tomb < 0 { first_tomb = idx as i64 }
+            } else when self.keys_buf[idx] == key {
+                self.vals_buf.set(idx, value)
+                return
+            }
+            idx = (idx + (1 as u64)) & mask
+            step += (1 as u64)
+        }
+    }
+
+    pub fun set(mut self, key: String, value: String) {
+        when (self.used_slots + (1 as u64)) * (10 as u64) >= self.cap * (7 as u64) {
+            self.rehash(self.cap * (2 as u64))
+        }
+        self.set_internal(key, value)
+    }
+
+    fun find_slot(self, key: String) -> i64 {
+        mask := self.cap - (1 as u64)
+        mut idx := fnv1a_str(key.clone()) & mask
+        mut step: u64 = 0
+        while step < self.cap {
+            st := self.states[idx]
+            when st == STATE_EMPTY {
+                return -1 as i64
+            }
+            when st == STATE_USED && self.keys_buf[idx] == key {
+                return idx as i64
+            }
+            idx = (idx + (1 as u64)) & mask
+            step += (1 as u64)
+        }
+        return -1 as i64
+    }
+
+    pub fun has(self, key: String) -> bool {
+        return self.find_slot(key) >= 0
+    }
+
+    pub fun get(self, key: String) -> Option<String> {
+        slot := self.find_slot(key)
+        when slot < 0 { return Option::None }
+        return Option::Some(self.vals_buf[slot as u64].clone())
+    }
+
+    pub fun get_or(self, key: String, fallback: String) -> String {
+        slot := self.find_slot(key)
+        when slot < 0 { return fallback }
+        return self.vals_buf[slot as u64].clone()
+    }
+
+    pub fun remove(mut self, key: String) -> bool {
+        slot := self.find_slot(key)
+        when slot < 0 { return false }
+        idx := slot as u64
+        self.states.set(idx, STATE_TOMB)
+        self.keys_buf.set(idx, String(""))
+        self.vals_buf.set(idx, String(""))
+        self.count -= (1 as u64)
+        return true
+    }
+
+    pub fun keys(self) -> Vec<String> {
+        mut out := Vec<String>()
+        mut i: u64 = 0
+        while i < self.cap {
+            when self.states[i] == STATE_USED {
+                out.push(self.keys_buf[i].clone())
+            }
+            i += (1 as u64)
+        }
+        return out
+    }
+
+    pub fun clear(mut self) {
+        mut i: u64 = 0
+        while i < self.cap {
+            self.states.set(i, STATE_EMPTY)
+            self.keys_buf.set(i, String(""))
+            self.vals_buf.set(i, String(""))
+            i += (1 as u64)
+        }
+        self.count = 0 as u64
+        self.used_slots = 0 as u64
+    }
+}
+
+pub struct IntMap {
+    states: Vec<u8>,
+    keys_buf: Vec<i64>,
+    vals_buf: Vec<i64>,
+    count: u64,
+    used_slots: u64,
+    cap: u64,
+}
+
+extend IntMap {
+    pub fun with_capacity(min_cap: u64) -> IntMap {
+        mut cap: u64 = 16
+        while cap < min_cap {
+            cap = cap * (2 as u64)
+        }
+        mut states := Vec<u8>()
+        mut keys_buf := Vec<i64>()
+        mut vals_buf := Vec<i64>()
+        mut i: u64 = 0
+        while i < cap {
+            states.push(STATE_EMPTY)
+            keys_buf.push(0 as i64)
+            vals_buf.push(0 as i64)
+            i += (1 as u64)
+        }
+        return IntMap {
+            states: states,
+            keys_buf: keys_buf,
+            vals_buf: vals_buf,
+            count: 0 as u64,
+            used_slots: 0 as u64,
+            cap: cap,
+        }
+    }
+
+    pub fun new() -> IntMap {
+        return IntMap::with_capacity(16 as u64)
+    }
+
+    pub fun len(self) -> u64 => self.count
+    pub fun is_empty(self) -> bool => self.count == (0 as u64)
+
+    fun rehash(mut self, new_cap: u64) {
+        mut next := IntMap::with_capacity(new_cap)
+        mut i: u64 = 0
+        while i < self.cap {
+            when self.states[i] == STATE_USED {
+                next.set_internal(self.keys_buf[i], self.vals_buf[i])
+            }
+            i += (1 as u64)
+        }
+        self.states = next.states
+        self.keys_buf = next.keys_buf
+        self.vals_buf = next.vals_buf
+        self.count = next.count
+        self.used_slots = next.used_slots
+        self.cap = next.cap
+    }
+
+    fun set_internal(mut self, key: i64, value: i64) {
+        mask := self.cap - (1 as u64)
+        mut idx := hash_i64(key) & mask
+        mut first_tomb: i64 = -1
+        mut step: u64 = 0
+        while step < self.cap {
+            st := self.states[idx]
+            when st == STATE_EMPTY {
+                target := when first_tomb >= 0 { first_tomb as u64 } else { idx }
+                when self.states[target] == STATE_EMPTY {
+                    self.used_slots += (1 as u64)
+                }
+                self.states.set(target, STATE_USED)
+                self.keys_buf.set(target, key)
+                self.vals_buf.set(target, value)
+                self.count += (1 as u64)
+                return
+            } else when st == STATE_TOMB {
+                when first_tomb < 0 { first_tomb = idx as i64 }
+            } else when self.keys_buf[idx] == key {
+                self.vals_buf.set(idx, value)
+                return
+            }
+            idx = (idx + (1 as u64)) & mask
+            step += (1 as u64)
+        }
+    }
+
+    pub fun set(mut self, key: i64, value: i64) {
+        when (self.used_slots + (1 as u64)) * (10 as u64) >= self.cap * (7 as u64) {
+            self.rehash(self.cap * (2 as u64))
+        }
+        self.set_internal(key, value)
+    }
+
+    fun find_slot(self, key: i64) -> i64 {
+        mask := self.cap - (1 as u64)
+        mut idx := hash_i64(key) & mask
+        mut step: u64 = 0
+        while step < self.cap {
+            st := self.states[idx]
+            when st == STATE_EMPTY { return -1 as i64 }
+            when st == STATE_USED && self.keys_buf[idx] == key { return idx as i64 }
+            idx = (idx + (1 as u64)) & mask
+            step += (1 as u64)
+        }
+        return -1 as i64
+    }
+
+    pub fun has(self, key: i64) -> bool => self.find_slot(key) >= 0
+
+    pub fun get(self, key: i64) -> Option<i64> {
+        slot := self.find_slot(key)
+        when slot < 0 { return Option::None }
+        return Option::Some(self.vals_buf[slot as u64])
+    }
+
+    pub fun remove(mut self, key: i64) -> bool {
+        slot := self.find_slot(key)
+        when slot < 0 { return false }
+        idx := slot as u64
+        self.states.set(idx, STATE_TOMB)
+        self.count -= (1 as u64)
+        return true
+    }
+
+    pub fun clear(mut self) {
+        mut i: u64 = 0
+        while i < self.cap {
+            self.states.set(i, STATE_EMPTY)
+            i += (1 as u64)
+        }
+        self.count = 0 as u64
+        self.used_slots = 0 as u64
+    }
+}
+
+#[test]
+fun test_string_map_and_int_map() {
+    mut sm := StringMap::new()
+    mut i: i32 = 0
+    while i < 40 {
+        sm.set("k{i}", "v{i}")
+        i += 1
+    }
+    assert(sm.len() == (40 as u64))
+    assert(sm.get("k17").unwrap() == "v17")
+    assert(sm.remove("k17"))
+    assert(!sm.has("k17"))
+    assert(sm.len() == (39 as u64))
+    assert(sm.get_or("missing", "fallback") == "fallback")
+
+    mut im := IntMap::new()
+    im.set(100 as i64, 999 as i64)
+    im.set(-5 as i64, 42 as i64)
+    assert(im.get(100 as i64).unwrap() == (999 as i64))
+    assert(im.get(-5 as i64).unwrap() == (42 as i64))
+    assert(im.remove(100 as i64))
+    assert(!im.has(100 as i64))
+}
