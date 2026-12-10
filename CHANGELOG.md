@@ -4,6 +4,12 @@ All notable changes to Ryn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses a `0.x` version
 sequence: minor releases may change language details while the compiler is pre-1.0.
 
+## [0.1.21] — 2026-12-10 — Fix `sync_shadows` clobbering `RAX` on `&raw mut` call arguments
+
+- Native backend (`selfhost/src/back/gen.ryn`):
+  - Preserved `RAX` across `sync_shadows(asm, false)` in `call_named` when `last_in_rax` is true, fixing segmentation faults when passing inline `(&raw mut repr_c_struct)` as the last complex argument.
+  - Fixed `shadow_address` to sync the matched shadow slot index (`found`) instead of always syncing the last entry.
+
 ## [0.1.20] — 2026-12-10 — Standard library: std::map & std::ini
 
 - Standard library (`stdlib/std/src/`):

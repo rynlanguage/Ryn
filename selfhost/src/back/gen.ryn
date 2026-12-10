@@ -6640,7 +6640,13 @@ extend Gen {
         }
         // A `repr(C)` local whose address was given out is kept in its C layout by a copy, packed before the call.
         when self.shadow_slots.len() > 0 {
+            when last_in_rax {
+                asm.push(x64::Reg::RAX)
+            }
             self.sync_shadows(asm, false)
+            when last_in_rax {
+                asm.pop(x64::Reg::RAX)
+            }
         }
         mut at: u64 = count
         while at > 0 {
@@ -16890,10 +16896,12 @@ extend Gen {
         }
         mut image: u64 = 0
         mut at: u64 = 0
+        mut found: u64 = 0
         mut known: bool = false
         while at < self.shadow_slots.len() {
             when self.shadow_slots[at] == slot {
                 image = self.shadow_images[at]
+                found = at
                 known = true
             }
             at += 1
@@ -16903,8 +16911,9 @@ extend Gen {
             self.shadow_slots.push(slot)
             self.shadow_images.push(image)
             self.shadow_ids.push(id)
+            found = self.shadow_slots.len() - 1
         }
-        self.sync_shadow(asm, self.shadow_slots.len() - 1, false)
+        self.sync_shadow(asm, found, false)
         asm.lea(x64::Reg::RAX, x64::Reg::RBP, slot_disp(image + self.program.structs[id].slot_count - 1))
         return true
     }
