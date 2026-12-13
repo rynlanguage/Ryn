@@ -52,6 +52,20 @@ pub struct LambdaApplied {
     suffix_drop: String,
 }
 
+// A lambda bound to a local name (stage 2b): its body is lowered at each call, in the scope
+// where it was bound, so captured locals keep their slots. `types` and `ret` are empty for an
+// untyped lambda whose types are only known from its call arguments. `slot` is the local's
+// slot, so a later binding of the same name in an inner scope does not inherit this one.
+#[derive(Clone)]
+pub struct ClosureBinding {
+    name: String,
+    slot: u64,
+    names: Vec<String>,
+    body: u64,
+    types: Vec<String>,
+    ret: String,
+}
+
 // The parts of a method call node, for lowering a lambda body that is one.
 #[derive(Clone)]
 pub struct MethodCallParts {
@@ -208,6 +222,8 @@ pub struct Lowering {
     // The references in scope that borrow a local.
     borrows: Vec<ActiveBorrow>,
     argument_loans: Vec<ExplicitBorrow>,
+    // Lambdas bound to local names in the function being lowered, by their local's slot.
+    closures: Vec<ClosureBinding>,
     // Statements still reachable after the current statement, including loop backedges.
     live_tail: Vec<u64>,
     live_result: u64,
@@ -5578,6 +5594,15 @@ extend Lowering {
     }
 
     fun name(self, name: String, span: ast::Span) -> Result<Lowered, String> {
+        when self.closure_binding(name.clone()).is_some() {
+            return Result::Err(diagnostic("R0235", span.start, span.end, String("a closure value cannot escape its function yet"), String("call it directly where it is bound")))
+        }
+        when name.starts_with("__lambda_") {
+            caps := self.lambda_captures(name.clone())
+            when !caps.is_empty() {
+                return Result::Err(diagnostic("R0235", span.start, span.end, String("a lambda that captures local variables cannot be used as a plain function value yet"), String("bind it to a local variable and call it there, or pass it to a Vec combinator")))
+            }
+        }
         when self.find(name.clone()).is_err() && name != "null" {
             return Result::Err(self.unknown_variable(name, span))
         }
@@ -6789,6 +6814,21 @@ fun redeclared_let(name: String, start: u64, end: u64) -> String {
     }
 
     fun call_at(mut self, name: String, type_arguments: Vec<u64>, arguments: Vec<u64>, span: ast::Span, expected: String) -> Result<Lowered, String> {
+        closure_idx := self.closure_binding(name.clone())
+        when closure_idx.is_some() {
+            binding := self.closures[closure_idx.unwrap()]
+            applied := self.closure_call(binding, arguments, span)?
+            when applied.statement || applied.ty.is_empty() {
+                return Result::Err(unsupported("value of a call without a result"))
+            }
+            for prefix_item in applied.prefix.clone() {
+                self.setup.push(prefix_item)
+            }
+            result_slot := self.allocate(applied.ty.clone())?
+            self.setup.push(join(words6(String("Let"), num(result_slot), applied.ty.clone(), applied.text.clone(), num(span.start), num(span.end))))
+            self.setup.push(applied.suffix_drop.clone())
+            return Result::Ok(Lowered { text: join(words5(String("Local"), num(result_slot), applied.ty.clone(), num(span.start), num(span.end))), ty: applied.ty.clone() })
+        }
         found := self.find(name.clone())
         when found.is_ok() && self.locals[found.unwrap()].ty.starts_with("FunctionPointer ") {
             lowered := self.indirect_call(name, arguments, span)?
@@ -6815,6 +6855,29 @@ fun redeclared_let(name: String, start: u64, end: u64) -> String {
     }
 
     fun call_statement_at(mut self, name: String, type_arguments: Vec<u64>, arguments: Vec<u64>, span: ast::Span) -> Result<bool, String> {
+        closure_idx := self.closure_binding(name.clone())
+        when closure_idx.is_some() {
+            binding := self.closures[closure_idx.unwrap()]
+            applied := self.closure_call(binding, arguments, span)?
+            when applied.statement {
+                for prefix_item in applied.prefix.clone() {
+                    self.statements.push(prefix_item)
+                }
+                self.statements.push(join(words2(String("CallStatement"), applied.text.clone())))
+                self.statements.push(applied.suffix_drop.clone())
+            } else when applied.ty.is_empty() {
+                self.statements.push(String("Drop 0"))
+            } else {
+                for prefix_item in applied.prefix.clone() {
+                    self.setup.push(prefix_item)
+                }
+                result_slot := self.allocate(applied.ty.clone())?
+                self.setup.push(join(words6(String("Let"), num(result_slot), applied.ty.clone(), applied.text.clone(), num(span.start), num(span.end))))
+                self.setup.push(applied.suffix_drop.clone())
+                self.statements.push(String("Drop 0"))
+            }
+            return Result::Ok(false)
+        }
         when self.kernel_call(name.clone()) {
             return Result::Err(kernel_call_error(name, span.start, span.end))
         }
@@ -7796,6 +7859,78 @@ fun redeclared_let(name: String, start: u64, end: u64) -> String {
         when annotation.is_some() {
             declared = self.annotation(annotation.unwrap())?
         }
+        // A lambda bound to a name is a closure (stage 2b): record it and bind the name without
+        // lowering a value; each call lowers the body in this scope (see `closure_call`).
+        closure_src := self.lambda_source(value)
+        when closure_src.is_some() && name != "_" {
+            info := closure_src.unwrap()
+            mut is_closure := false
+            mut c_names: Vec<String> = Vec()
+            mut c_types: Vec<String> = Vec()
+            mut c_ret := String("")
+            mut c_body: u64 = 0
+            when !info.is_function {
+                is_closure = true
+                c_names = info.names.clone()
+                c_body = info.body
+                when annotation.is_some() {
+                    parts := function_pointer_parts(declared.clone())
+                    when parts.is_none() {
+                        return Result::Err(diagnostic("R0205", span.start, span.end, String("the declared type does not match the lambda"), String("")))
+                    }
+                    all := parts.unwrap()
+                    c_ret = all[all.len() - 1].clone()
+                    mut at: u64 = 0
+                    while at + 1 < all.len() {
+                        c_types.push(all[at].clone())
+                        at += 1
+                    }
+                }
+            } else when info.function.starts_with("__lambda_") {
+                converted := self.typed_lambda_source(info.function.clone(), Vec<String>(), info.start, info.end)
+                when converted.is_some() {
+                    src := converted.unwrap()
+                    caps := self.captures_of(src.body, src.names.clone())
+                    when !caps.is_empty() {
+                        is_closure = true
+                        c_names = src.names.clone()
+                        c_body = src.body
+                        id := self.signature_index(info.function.clone()).unwrap()
+                        c_types = self.signatures[id].params.clone()
+                        c_ret = self.signatures[id].ret.clone()
+                        when annotation.is_some() {
+                            parts := function_pointer_parts(declared.clone())
+                            when parts.is_none() {
+                                return Result::Err(diagnostic("R0205", span.start, span.end, String("the declared type does not match the lambda"), String("")))
+                            }
+                            all := parts.unwrap()
+                            mut mismatch := all.len() != c_types.len() + 1 || all[all.len() - 1].clone() != c_ret.clone()
+                            mut at: u64 = 0
+                            while at < c_types.len() {
+                                when all[at].clone() != c_types[at].clone() {
+                                    mismatch = true
+                                }
+                                at += 1
+                            }
+                            when mismatch {
+                                return Result::Err(diagnostic("R0205", span.start, span.end, String("the declared type does not match the lambda"), String("")))
+                            }
+                        }
+                    }
+                }
+            }
+            when is_closure {
+                mut slot_ty := declared.clone()
+                when slot_ty.is_empty() {
+                    slot_ty = String("I64")
+                }
+                slot := self.allocate(slot_ty.clone())?
+                self.forget_moved(name.clone())
+                self.declare(Local { name: name.clone(), slot: slot, ty: slot_ty, mutable: mutable })
+                self.closures.push(ClosureBinding { name: name.clone(), slot: slot, names: c_names, body: c_body, types: c_types, ret: c_ret })
+                return Result::Ok(false)
+            }
+        }
         declared_vec_elem := vec_element_of(declared.clone())
         when declared_vec_elem.is_some() {
             is_arr := choose self.program.exprs[value] {
@@ -8389,6 +8524,7 @@ fun new_lowering(program: ast::Program, recovering: bool) -> Lowering {
         private_alias_targets: Vec(),
         alias_targets: Vec(),
         setup: Vec(),
+        closures: Vec(),
         recovering: recovering,
         recovered: Vec(),
         abandoned: false,
@@ -8790,11 +8926,16 @@ extend Lowering {
             when definition.return_type.is_none() && definition.return_value.is_some() && definition.body.is_empty() {
                 inferred := self.expression_function_type(definition.parameters.clone(), self.signatures[infer_at].params.clone(), definition.return_value.unwrap(), definition.module_path.clone(), definition.name.clone())
                 when inferred.is_err() {
-                    return Result::Err(diagnostic("R0206", definition.span.start, definition.span.end, String("cannot tell the result type of this function"), String("write the result type: `-> type`")))
+                    // A capturing closure's result type is only known where it is called; its
+                    // body is not lowered as this function (see the `wanted` pass below).
+                    when !definition.name.contains("__lambda_") {
+                        return Result::Err(diagnostic("R0206", definition.span.start, definition.span.end, String("cannot tell the result type of this function"), String("write the result type: `-> type`")))
+                    }
+                } else {
+                    mut updated := self.signatures[infer_at]
+                    updated.ret = inferred.unwrap()
+                    self.signatures.set(infer_at, updated)
                 }
-                mut updated := self.signatures[infer_at]
-                updated.ret = inferred.unwrap()
-                self.signatures.set(infer_at, updated)
             }
             infer_at += 1
         }
@@ -8808,7 +8949,15 @@ extend Lowering {
             definition := self.program.function_defs[self.program.functions[placeholder_at]]
             is_lazy := !self.lower_all && definition.external_symbol.is_none() && !definition.extern_c && (definition.module_path == "std::native" || definition.module_path == "std::native_windows")
             lazy.push(is_lazy)
-            wanted.push(!is_lazy)
+            // A capturing lambda is lowered only where it is called or applied (a closure call
+            // or a combinator), never as a standalone function: its captures are not in scope here.
+            mut is_lambda_capture := false
+            when definition.name.contains("__lambda_") {
+                when self.lambda_has_captures(definition) {
+                    is_lambda_capture = true
+                }
+            }
+            wanted.push(!is_lazy && !is_lambda_capture)
             placeholder_at += 1
         }
         // A destructor is run by the code that drops its structure, which the IR does not name in a call.
@@ -11859,6 +12008,109 @@ extend Lowering {
         }
     }
 
+    // Every name referenced by the expression at `index` (including nested lambdas' bodies,
+    // whose own parameters are filtered out by the caller), threaded through `acc`.
+    fun collect_ref_names(self, index: u64, acc: Vec<String>) -> Vec<String> {
+        return choose self.program.exprs[index] {
+            ast::ExprTree::NameRef(name, _s) => self.with_ref_name(acc, name),
+            ast::ExprTree::CallE(_c, _t, args, _s) => self.collect_many(args, acc),
+            ast::ExprTree::MethodCallE(recv, _n, _t, args, _s) => self.collect_many(self.prepend_index(recv, args), acc),
+            ast::ExprTree::StructLit(_n, fields, _s) => self.collect_many(fields, acc),
+            ast::ExprTree::FieldE(value, _n, _ns, _s) => self.collect_ref_names(value, acc),
+            ast::ExprTree::RangeE(lo, hi, _i, _s) => self.collect_many(self.pair_children(lo, hi), acc),
+            ast::ExprTree::IfE(cond, then_value, else_value, _s) => self.collect_many2(cond, then_value, else_value, acc),
+            ast::ExprTree::BinaryE(_op, left, right, _s) => self.collect_many(self.pair_children(left, right), acc),
+            ast::ExprTree::NegateE(value, _s) => self.collect_ref_names(value, acc),
+            ast::ExprTree::NotE(value, _s) => self.collect_ref_names(value, acc),
+            ast::ExprTree::BitNotE(value, _s) => self.collect_ref_names(value, acc),
+            ast::ExprTree::AddressOfE(_m, _r, value, _s) => self.collect_ref_names(value, acc),
+            ast::ExprTree::DerefE(value, _s) => self.collect_ref_names(value, acc),
+            ast::ExprTree::CastE(value, _t, _s) => self.collect_ref_names(value, acc),
+            ast::ExprTree::TupleE(values, _s) => self.collect_many(values, acc),
+            ast::ExprTree::ArrayE(values, _s) => self.collect_many(values, acc),
+            ast::ExprTree::RepeatE(value, length, _s) => self.collect_many(self.pair_children(value, length), acc),
+            ast::ExprTree::IndexE(base, at, _s) => self.collect_many(self.pair_children(base, at), acc),
+            ast::ExprTree::PropagateE(value, _s) => self.collect_ref_names(value, acc),
+            ast::ExprTree::EnumE(_e, _v, args, _s) => self.collect_many(args, acc),
+            ast::ExprTree::ChooseE(scrutinee, arms, _s) => self.collect_many(self.choose_children(scrutinee, arms), acc),
+            ast::ExprTree::PipeE(left, right, _s) => self.collect_many(self.pair_children(left, right), acc),
+            ast::ExprTree::CoalesceE(left, right, _s) => self.collect_many(self.pair_children(left, right), acc),
+            ast::ExprTree::OptionalFieldE(value, _n, _ns, _s) => self.collect_ref_names(value, acc),
+            _ => acc,
+        }
+    }
+
+    fun with_ref_name(self, acc: Vec<String>, name: String) -> Vec<String> {
+        mut out := acc
+        out.push(name)
+        return out
+    }
+
+    fun collect_many(self, children: Vec<u64>, acc: Vec<String>) -> Vec<String> {
+        mut out := acc
+        for child in children.clone() {
+            out = self.collect_ref_names(child, out)
+        }
+        return out
+    }
+
+    fun collect_many2(self, first: u64, second: u64, third: u64, acc: Vec<String>) -> Vec<String> {
+        return self.collect_many(self.prepend_index(first, self.pair_children(second, third)), acc)
+    }
+
+    fun prepend_index(self, first: u64, rest: Vec<u64>) -> Vec<u64> {
+        mut out: Vec<u64> = Vec()
+        out.push(first)
+        for item in rest.clone() {
+            out.push(item)
+        }
+        return out
+    }
+
+    fun pair_children(self, first: u64, second: u64) -> Vec<u64> {
+        mut out: Vec<u64> = Vec()
+        out.push(first)
+        out.push(second)
+        return out
+    }
+
+    fun choose_children(self, scrutinee: u64, arms: Vec<u64>) -> Vec<u64> {
+        mut out: Vec<u64> = Vec()
+        out.push(scrutinee)
+        for arm in arms.clone() {
+            out.push(self.program.arms[arm].body)
+        }
+        return out
+    }
+
+    // The capture names of a lambda body: referenced names that are locals here and not the
+    // lambda's own parameters.
+    fun captures_of(self, body: u64, params: Vec<String>) -> Vec<String> {
+        referenced := self.collect_ref_names(body, Vec<String>())
+        mut captures: Vec<String> = Vec()
+        for name in referenced.clone() {
+            when self.name_among(params.clone(), name.clone()) {
+                continue
+            }
+            when self.name_among(captures.clone(), name.clone()) {
+                continue
+            }
+            when self.find(name.clone()).is_ok() {
+                captures.push(name.clone())
+            }
+        }
+        return captures
+    }
+
+    fun name_among(self, names: Vec<String>, name: String) -> bool {
+        for known in names.clone() {
+            when known == name {
+                return true
+            }
+        }
+        return false
+    }
+
     // Whether `slot` is one of `slots`.
     fun slot_among(self, slots: Vec<u64>, slot: u64) -> bool {
         for known in slots.clone() {
@@ -11879,7 +12131,24 @@ extend Lowering {
             span := self.expr_span_of(argument)
             return Result::Err(diagnostic("R0206", span.start, span.end, String("expected a lambda or a function name here"), String("write `x => ...` or pass a named function")))
         }
-        source := found.unwrap()
+        mut source := found.unwrap()
+        // A typed lambda (`(x: T) => body`) is lifted by the parser to a `__lambda_` function;
+        // when its parameter types match what the combinator passes, its body is applied here
+        // instead, so it may capture locals like an untyped lambda.
+        when source.is_function && source.function.starts_with("__lambda_") {
+            converted := self.typed_lambda_source(source.function.clone(), types.clone(), source.start, source.end)
+            when converted.is_some() {
+                source = converted.unwrap()
+            }
+        }
+        // A closure bound to a local name, passed as the lambda: apply its body here.
+        when source.is_function {
+            closure_idx := self.closure_binding(source.function.clone())
+            when closure_idx.is_some() {
+                binding := self.closures[closure_idx.unwrap()]
+                source = LambdaSource { names: binding.names.clone(), body: binding.body, function: String(""), is_function: false, start: source.start, end: source.end }
+            }
+        }
         when source.is_function {
             id := self.signature_index(source.function.clone())?
             params := self.signatures[id].params.clone()
@@ -11912,24 +12181,33 @@ extend Lowering {
             }
             return Result::Ok(LambdaApplied { text: join(words3(String("Call"), join(tokens), ret.clone())), ty: ret, statement: false, prefix: Vec<String>(), suffix_drop: String("Drop 0") })
         }
-        when source.names.len() != types.len() {
+        return self.apply_body(source.names.clone(), source.body, slots, types.clone(), expected.clone(), source.start, source.end)
+    }
+
+    // One application of a lambda body with its parameters bound to `slots` (of `types`), in the
+    // caller's scope: a local the body reads is a capture, read at each application. The
+    // parameters go out of scope afterwards, and a move of a captured local inside the body is
+    // `R0240`. Setup statements the body generated are returned as `prefix` (for a combinator's
+    // loop they run per iteration; for a closure call they stay in the statement's setup).
+    fun apply_body(mut self, names: Vec<String>, body: u64, slots: Vec<u64>, types: Vec<String>, expected: String, start: u64, end: u64) -> Result<LambdaApplied, String> {
+        when names.len() != types.len() {
             mut message := String("this combinator passes ")
             message.append(String(types.len()))
             message.append(" argument(s) to its lambda, not ")
-            message.append(String(source.names.len()))
-            return Result::Err(diagnostic("R0211", source.start, source.end, message, String("name every parameter the combinator passes")))
+            message.append(String(names.len()))
+            return Result::Err(diagnostic("R0211", start, end, message, String("name every parameter the combinator passes")))
         }
         saved_visible := self.visible
         setup_before := self.setup.len()
         moves_before := self.pending_moves.len()
         mut at: u64 = 0
         while at < types.len() {
-            self.declare(Local { name: source.names[at].clone(), slot: slots[at], ty: types[at].clone(), mutable: false })
+            self.declare(Local { name: names[at].clone(), slot: slots[at], ty: types[at].clone(), mutable: false })
             at += 1
         }
         mut lowered := Lowered { text: String(""), ty: String("") }
         mut statement_form := false
-        call := self.method_call_source(source.body)
+        call := self.method_call_source(body)
         when call.is_some() {
             parts := call.unwrap()
             target := self.method_target(parts.receiver, parts.name.clone(), parts.type_arguments.clone(), parts.arguments.clone(), ast::Span { start: parts.start, end: parts.end })?
@@ -11942,7 +12220,7 @@ extend Lowering {
                 lowered = Lowered { text: join(words3(String("Call"), target.text.clone(), target.ty.clone())), ty: target.ty.clone() }
             }
         } else {
-            lowered = self.expression(source.body, expected.clone())?
+            lowered = self.expression(body, expected.clone())?
             when lowered.ty.is_empty() {
                 statement_form = true
             }
@@ -11979,6 +12257,149 @@ extend Lowering {
         }
         self.pending_moves = kept
         return Result::Ok(LambdaApplied { text: lowered.text, ty: lowered.ty, statement: statement_form, prefix: prefix, suffix_drop: suffix_drop })
+    }
+
+    // A typed lambda lifted to `__lambda_<position>` by the parser, as an inline lambda source
+    // when its (inferred) parameter types match `types` (an empty `types` skips that check, for
+    // a binding whose call arguments are not known yet).
+    fun typed_lambda_source(self, name: String, types: Vec<String>, start: u64, end: u64) -> Option<LambdaSource> {
+        found := self.signature_index(name.clone())
+        when found.is_err() {
+            return Option::None
+        }
+        id := found.unwrap()
+        params := self.signatures[id].params.clone()
+        when !types.is_empty() {
+            when params.len() != types.len() {
+                return Option::None
+            }
+            mut at: u64 = 0
+            while at < types.len() {
+                when params[at] != types[at] {
+                    return Option::None
+                }
+                at += 1
+            }
+        }
+        definition := self.program.function_defs[self.program.functions[id]]
+        when definition.return_value.is_none() || !definition.body.is_empty() {
+            return Option::None
+        }
+        mut names: Vec<String> = Vec()
+        for parameter in definition.parameters.clone() {
+            names.push(self.program.parameters[parameter].name.clone())
+        }
+        return Option::Some(LambdaSource { names: names, body: definition.return_value.unwrap(), function: String(""), is_function: false, start: start, end: end })
+    }
+
+    // The closure bound to the local `name` in this scope, by its slot, when there is one.
+    fun closure_binding(self, name: String) -> Option<u64> {
+        found := self.find(name.clone())
+        when found.is_err() {
+            return Option::None
+        }
+        slot := self.locals[found.unwrap()].slot
+        mut at: u64 = 0
+        while at < self.closures.len() {
+            when self.closures[at].slot == slot {
+                return Option::Some(at)
+            }
+            at += 1
+        }
+        return Option::None
+    }
+
+    // The captures of a lifted `__lambda_` function called by name: referenced names that are
+    // locals here and not its parameters (empty when it captures nothing or is not a lambda).
+    fun lambda_captures(self, name: String) -> Vec<String> {
+        found := self.signature_index(name.clone())
+        when found.is_err() {
+            return Vec<String>()
+        }
+        id := found.unwrap()
+        definition := self.program.function_defs[self.program.functions[id]]
+        when definition.return_value.is_none() || !definition.body.is_empty() {
+            return Vec<String>()
+        }
+        mut names: Vec<String> = Vec()
+        for parameter in definition.parameters.clone() {
+            names.push(self.program.parameters[parameter].name.clone())
+        }
+        return self.captures_of(definition.return_value.unwrap(), names)
+    }
+
+    // Whether a lifted lambda's body reads a name that is neither a parameter, a function, nor
+    // a constant — a capture (or an unknown name, which the inline lowering reports there).
+    fun lambda_has_captures(self, definition: ast::Function) -> bool {
+        when definition.return_value.is_none() || !definition.body.is_empty() {
+            return false
+        }
+        mut params: Vec<String> = Vec()
+        for parameter in definition.parameters.clone() {
+            params.push(self.program.parameters[parameter].name.clone())
+        }
+        referenced := self.collect_ref_names(definition.return_value.unwrap(), Vec<String>())
+        for name in referenced.clone() {
+            when self.name_among(params.clone(), name.clone()) {
+                continue
+            }
+            when self.signature_index(name.clone()).is_ok() {
+                continue
+            }
+            when self.is_const_name(name.clone()) {
+                continue
+            }
+            return true
+        }
+        return false
+    }
+
+    fun is_const_name(self, name: String) -> bool {
+        mut suffix := String("::")
+        suffix.append(name.clone())
+        for definition in self.program.constant_defs.clone() {
+            when definition.name == name || definition.name.ends_with(suffix.clone()) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // One call of the closure `binding`: arguments are evaluated into fresh slots (in setup
+    // order), then the body is applied in this scope. The caller places the returned prefix
+    // and suffix drop around the result (see `call_at`/`call_statement_at`).
+    fun closure_call(mut self, binding: ClosureBinding, arguments: Vec<u64>, span: ast::Span) -> Result<LambdaApplied, String> {
+        when arguments.len() != binding.names.len() {
+            mut message := String("this closure takes ")
+            message.append(String(binding.names.len()))
+            message.append(" argument(s), not ")
+            message.append(String(arguments.len()))
+            return Result::Err(diagnostic("R0211", span.start, span.end, message, String("")))
+        }
+        mut slots: Vec<u64> = Vec()
+        mut types: Vec<String> = Vec()
+        mut at: u64 = 0
+        while at < arguments.len() {
+            mut expected := String("")
+            when !binding.types.is_empty() {
+                expected = binding.types[at].clone()
+            }
+            lowered_arg := self.moved_expression(arguments[at], expected.clone())?
+            when !binding.types.is_empty() && lowered_arg.ty != expected {
+                return Result::Err(unsupported("closure argument type"))
+            }
+            slot := self.allocate(lowered_arg.ty.clone())?
+            arg_span := self.expr_span_of(arguments[at])
+            self.setup.push(join(words6(String("Let"), num(slot), lowered_arg.ty.clone(), lowered_arg.text.clone(), num(arg_span.start), num(arg_span.end))))
+            slots.push(slot)
+            types.push(lowered_arg.ty.clone())
+            at += 1
+        }
+        applied := self.apply_body(binding.names.clone(), binding.body, slots.clone(), types.clone(), binding.ret.clone(), span.start, span.end)?
+        when !binding.types.is_empty() && !applied.statement && !binding.ret.is_empty() && applied.ty != binding.ret {
+            return Result::Err(unsupported("closure result type"))
+        }
+        return Result::Ok(applied)
     }
 
     // A combinator receiver as a plain local: a local is read in place; anything else is cloned

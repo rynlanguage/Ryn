@@ -1,0 +1,36 @@
+// test: run
+// out: 11
+// out: 30
+// out: 30
+// out: 102
+// out: 2
+// out: 7
+// out: Ryn
+// A lambda bound to a local is a closure: calling it lowers its body in this scope, so it
+// reads captured locals on every call. Untyped (`x => ...`), annotated and inferred typed
+// lambdas all bind; a closure local can also be the lambda argument of a Vec combinator, and
+// a void body (a push) runs as a statement.
+fun main() {
+    limit := 10 as i32
+    f := x => x + limit
+    echo f(1 as i32)
+    echo f(20 as i32)
+    g: fun(i32) -> i32 = (x: i32) => x * limit
+    echo g(3 as i32)
+    mut v: Vec<i32> = Vec()
+    v.push(1)
+    v.push(2)
+    offset := 100 as i32
+    add := x => x + offset
+    mapped := v.map(add)
+    echo mapped[1]
+    mut sink: Vec<i32> = Vec()
+    emit := x => sink.push(x)
+    emit(7 as i32)
+    emit(8 as i32)
+    echo sink.len()
+    echo sink[0]
+    word := String("Ryn")
+    greet := x => word.clone()
+    echo greet(0 as i32)
+}

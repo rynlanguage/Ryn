@@ -6,7 +6,7 @@ import unittest
 
 from ryn_harness import REPO_ROOT
 
-EXPECTED_TOTAL = 792
+EXPECTED_TOTAL = 795
 
 
 class SuiteInventory(unittest.TestCase):

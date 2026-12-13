@@ -148,6 +148,10 @@ Useful options: `--release` (outputs go to `build/release`), `-o/--output <path>
   `take_while`, `enumerate`, `zip`, `sum`, `min_by`, `max_by` and `sort_by` take a lambda or a
   function name. The lambda is applied in the caller, once per element, so it reads captured locals
   (moving a capture is `R0240`), and combinators nest inside a lambda body.
+- A lambda bound to a local (`f := x => x + limit`) is a closure: calling `f` lowers its body in
+  that scope, reading its captures on every call. A closure cannot escape its function yet
+  (returning or storing one is `R0235`); a typed lambda that captures can likewise be bound and
+  called there, or passed to a combinator.
 
 The full language surface, including known limits, is documented in
 [docs/language-0.2.md](docs/language-0.2.md); ownership rules are in

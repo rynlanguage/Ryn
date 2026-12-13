@@ -22,13 +22,20 @@ sequence: minor releases may change language details while the compiler is pre-1
   per outer element, and its setup statements are spliced into the outer loop body. `find`,
   `min_by` and `max_by` return an `Option` (`None` on an empty vector), `zip` stops at the
   shorter vector, and `sort_by` orders a copy by its comparator (`take_first`, not `take`, which
-  already removes an element by index). Not yet: lambdas kept as
-  values (escaping closures) and lazy iterators.
+  already removes an element by index).
+- Local closures (`selfhost/src/middle/lower.ryn`): a lambda bound to a name — untyped
+  (`f := x => x + limit`), annotated, or a typed lambda that captures — is recorded instead of
+  lowered as a value, and each call `f(args)` lowers its body in the scope where it was bound,
+  so captures are read on every call and moving one is `R0240`. A closure local can be passed
+  to a `Vec` combinator at its definition. Returning, storing or otherwise letting a closure
+  escape its function is `R0235`, as is using a capturing typed lambda as a plain function
+  value; non-capturing typed lambdas keep their existing function-value meaning. Not yet:
+  escaping closures with a heap environment, and lazy iterators.
 - Tests: `vec_combinators_map_filter_fold_any_all`, `vec_combinators_captures_for_each_and_owned`,
   `vec_combinators_find_take_skip_sum`, `vec_combinators_zip_enumerate_min_max_sort` and
   `vec_combinators_nested_in_lambda_body` in `tests/suite/collections/`, plus the
   `R0212`/`R0240`/`R0211` negatives next to them. The suite inventory count is set to the actual
-  792 entries (784 before these changes; the pinned 744 was stale).
+  795 entries (784 before these changes; the pinned 744 was stale).
 
 ## [0.1.21] — 2026-12-10 — Fix `sync_shadows` clobbering `RAX` on `&raw mut` call arguments
 

@@ -1,0 +1,11 @@
+// test: fail
+// code: R0240
+// msg: cannot move a captured value inside a lambda body
+// A closure body may read a captured local but not move it: the closure can be called again.
+fun consume(s: String) -> i32 => s.len() as i32
+
+fun main() {
+    s := String("hello")
+    f := x => consume(s)
+    echo f(0 as i32)
+}
