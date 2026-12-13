@@ -1,0 +1,59 @@
+// test: run
+// out: 3
+// out: 40
+// out: 2
+// out: 20
+// out: 2
+// out: 2
+// out: 30
+// out: 32
+// out: 2
+// out: 11
+// out: 0
+// out: 20
+// out: 40
+// out: 60
+// out: -1
+// Lazy iterators: `iter()` adapters do no work until `next()`/`collect()` pulls, chain in any
+// order, and stay exhausted once done (`take_while` included). A lazy adapter's function is a
+// named function or a typed lambda without captures.
+fun double(x: i32) -> i32 => x * 2
+
+fun is_big(x: i32) -> bool => x > 15 as i32
+
+fun add_pair(a: i32, b: i32) -> i32 => a + b
+
+fun with_index(i: u64, x: i32) -> i32 => x + i as i32
+
+fun main() {
+    mut v: Vec<i32> = Vec()
+    v.push(10)
+    v.push(20)
+    v.push(30)
+    mapped := v.iter().map(double).collect()
+    echo mapped.len()
+    echo mapped[1]
+    filtered := v.iter().filter(is_big).collect()
+    echo filtered.len()
+    echo filtered[0]
+    taken := v.iter().take_first(2 as u64).collect()
+    echo taken.len()
+    skipped := v.iter().skip(1 as u64).collect()
+    echo skipped.len()
+    echo skipped[1]
+    enumed := v.iter().enumerate(with_index).collect()
+    echo enumed[2]
+    mut w: Vec<i32> = Vec()
+    w.push(1)
+    w.push(2)
+    zipped := v.iter().zip(w, add_pair).collect()
+    echo zipped.len()
+    echo zipped[0]
+    whilelt := v.iter().take_while(is_big).collect()
+    echo whilelt.len()
+    mut it := v.iter().map(double)
+    echo choose it.next() { Option::Some(x) => x, Option::None => -1 }
+    echo choose it.next() { Option::Some(x) => x, Option::None => -1 }
+    echo choose it.next() { Option::Some(x) => x, Option::None => -1 }
+    echo choose it.next() { Option::Some(x) => x, Option::None => -1 }
+}

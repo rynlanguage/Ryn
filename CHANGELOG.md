@@ -30,12 +30,21 @@ sequence: minor releases may change language details while the compiler is pre-1
   to a `Vec` combinator at its definition. Returning, storing or otherwise letting a closure
   escape its function is `R0235`, as is using a capturing typed lambda as a plain function
   value; non-capturing typed lambdas keep their existing function-value meaning. Not yet:
-  escaping closures with a heap environment, and lazy iterators.
+  escaping closures with a heap environment.
+- Lazy iterators (`selfhost/src/middle/lower.ryn`): `Vec::iter()` returns an iterator over a
+  clone of the elements; `next()` pulls one element and `collect()` drains it into a `Vec`.
+  The adapters `map`, `filter`, `take_while`, `take_first`, `skip`, `enumerate` and `zip` wrap
+  an iterator and do no work until pulled, chain in any order, and stay exhausted once done
+  (`take_while` included). An adapter stores its function, so it takes a named function or a
+  typed lambda without captures; a capturing or untyped lambda there is `R0235` (use the eager
+  combinators). Adapters are minted structures lowered inline (`next` is a setup segment), so
+  no new backend code exists; `for x in it` is not accepted yet — use `next()`/`collect()`.
 - Tests: `vec_combinators_map_filter_fold_any_all`, `vec_combinators_captures_for_each_and_owned`,
   `vec_combinators_find_take_skip_sum`, `vec_combinators_zip_enumerate_min_max_sort` and
   `vec_combinators_nested_in_lambda_body` in `tests/suite/collections/`, plus the
-  `R0212`/`R0240`/`R0211` negatives next to them. The suite inventory count is set to the actual
-  795 entries (784 before these changes; the pinned 744 was stale).
+  `R0212`/`R0240`/`R0211` negatives next to them, `iter_lazy_adapters_collect` with its `R0235`
+  negative, and the closure escape `R0235` negative. The suite inventory count is set to the actual
+  797 entries (784 before these changes; the pinned 744 was stale).
 
 ## [0.1.21] — 2026-12-10 — Fix `sync_shadows` clobbering `RAX` on `&raw mut` call arguments
 

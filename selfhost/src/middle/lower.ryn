@@ -66,6 +66,24 @@ pub struct ClosureBinding {
     ret: String,
 }
 
+// One `next()` lowered as a setup segment: the Option result as a hidden local's text, its
+// type word, and the setup statements that compute it (removed from the enclosing setup, for
+// the caller to place — a loop body, a branch, or right before the statement).
+#[derive(Clone)]
+pub struct IterNext {
+    text: String,
+    ty: String,
+    items: Vec<String>,
+}
+
+// A function value stored in a lazy iterator adapter, with its type word and result word.
+#[derive(Clone)]
+pub struct IterFun {
+    text: String,
+    ty: String,
+    ret: String,
+}
+
 // The parts of a method call node, for lowering a lambda body that is one.
 #[derive(Clone)]
 pub struct MethodCallParts {
@@ -10255,7 +10273,7 @@ extend Lowering {
             return self.vec_method(recv, element.unwrap(), name, arguments, span)
         }
         vec_ref := reference_inner(ty.clone())
-        when vec_ref.is_some() && (name == "len" || name == "is_empty" || name == "capacity" || name == "first" || name == "last" || name == "get" || name == "as_slice" || name == "slice" || name == "map" || name == "filter" || name == "fold" || name == "any" || name == "all" || name == "for_each" || name == "find" || name == "take_first" || name == "skip" || name == "take_while" || name == "enumerate" || name == "zip" || name == "sum" || name == "min_by" || name == "max_by" || name == "sort_by") {
+        when vec_ref.is_some() && (name == "len" || name == "is_empty" || name == "capacity" || name == "first" || name == "last" || name == "get" || name == "as_slice" || name == "slice" || name == "iter" || name == "map" || name == "filter" || name == "fold" || name == "any" || name == "all" || name == "for_each" || name == "find" || name == "take_first" || name == "skip" || name == "take_while" || name == "enumerate" || name == "zip" || name == "sum" || name == "min_by" || name == "max_by" || name == "sort_by") {
             vec_inner := vec_ref.unwrap()
             ref_element := vec_element_of(vec_inner.clone())
             when ref_element.is_some() {
@@ -10273,6 +10291,9 @@ extend Lowering {
         when map_parts(ty.clone()).is_some() {
             return self.map_method_call(recv, name, arguments)
         }
+        when struct_id_of(ty.clone()).is_some() && self.structs[struct_id_of(ty.clone()).unwrap()].name.starts_with("$RynIter|") {
+            return self.iter_method(receiver, recv.clone(), struct_id_of(ty.clone()).unwrap(), name.clone(), arguments, span)
+        }
         mut struct_ty := ty.clone()
         inner := reference_inner(ty.clone())
         when inner.is_some() {
@@ -10285,6 +10306,14 @@ extend Lowering {
     }
 
     fun vec_method(mut self, recv: Lowered, element: String, name: String, arguments: Vec<u64>, span: ast::Span) -> Result<Lowered, String> {
+        when name == "iter" {
+            when !arguments.is_empty() {
+                return Result::Err(unsupported("iter argument count"))
+            }
+            was_local := recv.text.starts_with("Local ")
+            source := self.combinator_source(recv.clone(), element.clone(), span)?
+            return self.iter_value_from_vec(source, element.clone(), was_local, span)
+        }
         // The combinators are not table rows: their lambda argument is lowered in the caller,
         // over a generated loop (see `vec_combinator`).
         when name == "map" || name == "filter" || name == "fold" || name == "any" || name == "all" || name == "for_each" || name == "find" || name == "take_first" || name == "skip" || name == "take_while" || name == "enumerate" || name == "zip" || name == "sum" || name == "min_by" || name == "max_by" || name == "sort_by" {
@@ -10517,9 +10546,9 @@ extend Lowering {
         when lowered.text.starts_with("Integer ") {
             return Result::Ok(lowered)
         }
-        // A method whose lowered form is a plain local, a move of one, or an `if` expression
-        // (a combinator result) is already a value expression, not a call target.
-        when lowered.text.starts_with("Move ") || lowered.text.starts_with("Local ") || lowered.text.starts_with("If ") {
+        // A method whose lowered form is a plain local, a move of one, an `if` expression, or a
+        // structure value (a combinator or iterator result) is already a value, not a call target.
+        when lowered.text.starts_with("Move ") || lowered.text.starts_with("Local ") || lowered.text.starts_with("If ") || lowered.text.starts_with("StructValue ") {
             return Result::Ok(lowered)
         }
         when name == "as_slice" && is_slice_word(lowered.ty.clone()) && !lowered.text.starts_with("VecSlice ") { return Result::Ok(lowered) }
@@ -12413,6 +12442,736 @@ extend Lowering {
         cloned := self.vec_method(recv.clone(), element.clone(), String("clone"), Vec(), span)?
         self.setup.push(join(words6(String("Let"), num(hidden), recv.ty.clone(), join(words3(String("Call"), cloned.text.clone(), cloned.ty.clone())), num(span.start), num(span.end))))
         return Result::Ok(Lowered { text: join(words5(String("Local"), num(hidden), recv.ty.clone(), num(span.start), num(span.end))), ty: recv.ty.clone() })
+    }
+
+    // ---- Lazy iterators (stage 2c): minted adapter structures, lowered `next`/`collect` ----
+    // An iterator value is a minted structure named `$RynIter|<kind>|<elem>|<out>|<fun type>`;
+    // `iter` is the base kind over a Vec, the others wrap a source iterator and a function
+    // value. `next` is lowered inline as a setup segment (see `iter_next_segment`).
+
+    fun iter_key(self, kind: String, elem: String, out_elem: String, fun_ty: String) -> String {
+        mut key := String("$RynIter|")
+        key.append(kind.clone())
+        key.append("|")
+        key.append(elem.clone())
+        key.append("|")
+        key.append(out_elem.clone())
+        key.append("|")
+        key.append(fun_ty.clone())
+        return key
+    }
+
+    fun mint_iter_struct(mut self, key: String, field_names: Vec<String>, field_types: Vec<String>) -> u64 {
+        mut at: u64 = 0
+        while at < self.structs.len() {
+            when self.structs[at].name == key {
+                return at
+            }
+            at += 1
+        }
+        mut publics: Vec<u64> = Vec()
+        mut field_at: u64 = 0
+        while field_at < field_names.len() {
+            publics.push(0)
+            field_at += 1
+        }
+        self.structs.push(StructInfo { name: key, field_names: field_names, field_types: field_types, field_public: publics, repr_c: 0, derives_clone: 0, derives_hash: 0, drop_name: String(""), module_path: self.module.clone(), public: false, layout: 0 })
+        return self.structs.len() - 1
+    }
+
+    fun iter_base_id(mut self, elem: String) -> u64 {
+        mut names: Vec<String> = Vec()
+        names.push(String("items"))
+        names.push(String("index"))
+        mut types: Vec<String> = Vec()
+        types.push(join(words2(String("Vec"), elem.clone())))
+        types.push(String("U64"))
+        return self.mint_iter_struct(self.iter_key(String("iter"), elem.clone(), elem.clone(), String("")), names, types)
+    }
+
+    fun iter_parts(self, id: u64) -> Vec<String> {
+        return self.structs[id].name.clone().split("|")
+    }
+
+    fun local_slot_of(self, text: String) -> Option<u64> {
+        when !text.starts_with("Local ") {
+            return Option::None
+        }
+        parts := text.split(" ")
+        when parts.len() < 2 {
+            return Option::None
+        }
+        return parts[1].try_parse::<u64>()
+    }
+
+    fun iter_field_text(self, recv_text: String, id: u64, field: u64, ty: String, span: ast::Span) -> String {
+        return join(words6(String("Field"), recv_text, num(id), num(field), ty.clone(), join(words2(num(span.start), num(span.end)))))
+    }
+
+    fun iter_none_text(self, opt_id: u64, enum_ty: String) -> Result<String, String> {
+        tag := self.variant_index(opt_id, String("None"))?
+        return Result::Ok(join(words6(String("Call"), String("EnumNew"), num(opt_id), num(tag), String("0"), enum_ty.clone())))
+    }
+
+    fun iter_some_text(self, opt_id: u64, value_text: String, enum_ty: String) -> Result<String, String> {
+        tag := self.variant_index(opt_id, String("Some"))?
+        return Result::Ok(join(words6(String("Call"), String("EnumNew"), num(opt_id), num(tag), String("1"), join(words2(value_text, enum_ty.clone())))))
+    }
+
+    fun iter_unwrap_text(self, opt_id: u64, value_text: String, value_ty: String) -> Result<String, String> {
+        tag := self.variant_index(opt_id, String("Some"))?
+        mut tokens: Vec<String> = Vec()
+        tokens.push(String("EnumUnwrap"))
+        tokens.push(num(opt_id))
+        tokens.push(value_ty.clone())
+        tokens.push(String("0"))
+        tokens.push(num(tag))
+        tokens.push(String("OptionUnwrapFailed"))
+        tokens.push(String("1"))
+        tokens.push(value_text)
+        return Result::Ok(join(words3(String("Call"), join(tokens), value_ty.clone())))
+    }
+
+    fun iter_is_some_text(self, opt_id: u64, value_text: String) -> String {
+        return join(words3(String("Call"), join(words5(String("EnumPredicate"), String("IsSome"), num(opt_id), String("1"), value_text)), String("Bool")))
+    }
+
+    // The `iter()` value over a Vec source: its items are a clone of a local source, or the
+    // hidden clone itself when the receiver was a temporary.
+    fun iter_value_from_vec(mut self, source: Lowered, element: String, was_local: bool, span: ast::Span) -> Result<Lowered, String> {
+        id := self.iter_base_id(element.clone())
+        mut items_text := String("")
+        when was_local {
+            cloned := self.vec_method(source.clone(), element.clone(), String("clone"), Vec(), span)?
+            items_text = join(words3(String("Call"), cloned.text.clone(), cloned.ty.clone()))
+        } else {
+            slot := self.local_slot_of(source.text.clone())
+            when slot.is_none() {
+                return Result::Err(unsupported("iterator receiver"))
+            }
+            items_text = join(words3(String("Move"), num(slot.unwrap()), source.ty.clone()))
+        }
+        result_slot := self.allocate(struct_word(id))?
+        self.declare(Local { name: String(" iterator"), slot: result_slot, ty: struct_word(id), mutable: true })
+        st_text := join(words4(String("StructValue"), num(id), String("2"), join(words4(String("0"), items_text, String("1"), String("Integer 0 U64")))))
+        self.setup.push(join(words6(String("Let"), num(result_slot), struct_word(id), st_text, num(span.start), num(span.end))))
+        return Result::Ok(Lowered { text: join(words3(String("Move"), num(result_slot), struct_word(id))), ty: struct_word(id) })
+    }
+
+    // One `next()` step of the iterator at `base_slot` (its first field's slot), lowered into
+    // the setup and returned as a segment, so adapters can place it in a branch or a `While`.
+    fun iter_next_segment(mut self, recv: Lowered, base_slot: u64, id: u64, span: ast::Span) -> Result<IterNext, String> {
+        setup_before := self.setup.len()
+        parts := self.iter_parts(id)
+        kind := parts[1].clone()
+        elem := parts[2].clone()
+        mut out_elem := parts[3].clone()
+        when kind != "map" && kind != "enumerate" && kind != "zip" {
+            out_elem = elem.clone()
+        }
+        opt_id := self.option_index(out_elem.clone())?
+        enum_ty := join(words2(String("Enum"), num(opt_id)))
+        result_slot := self.allocate(enum_ty.clone())?
+        self.declare(Local { name: String(" iterator next"), slot: result_slot, ty: enum_ty.clone(), mutable: false })
+        none_text := self.iter_none_text(opt_id, enum_ty.clone())?
+        self.setup.push(join(words6(String("Let"), num(result_slot), enum_ty.clone(), none_text, num(span.start), num(span.end))))
+        mut final_text := join(words5(String("Local"), num(result_slot), enum_ty.clone(), num(span.start), num(span.end)))
+        when kind == "iter" {
+            vec_ty := join(words2(String("Vec"), elem.clone()))
+            items_text := self.iter_field_text(recv.text.clone(), id, 0, vec_ty.clone(), span)
+            index_text := self.iter_field_text(recv.text.clone(), id, 1, String("U64"), span)
+            len_text := join(words6(String("Call"), String("Vec"), String("Len"), elem.clone(), String("1"), join(words2(items_text.clone(), String("U64")))))
+            cond := join(words5(String("Binary"), String("Lt"), index_text.clone(), len_text, String("Bool")))
+            read_text := join(words6(String("Call"), String("Vec"), String("Index"), elem.clone(), String("2"), join(words3(items_text.clone(), index_text.clone(), elem.clone()))))
+            some_text := self.iter_some_text(opt_id, read_text, enum_ty.clone())?
+            added := join(words5(String("Binary"), String("Add"), index_text, String("Integer 1 U64"), String("U64")))
+            mut branch: Vec<String> = Vec()
+            branch.push(String("IfStatement"))
+            branch.push(cond)
+            branch.push(String("2"))
+            branch.push(join(words6(String("Let"), num(result_slot), enum_ty.clone(), some_text, num(span.start), num(span.end))))
+            branch.push(join(words4(String("FieldAssign"), num(base_slot + self.field_offset(id, 1)), String("U64"), added)))
+            branch.push(String("1"))
+            branch.push(String("Drop 0"))
+            self.setup.push(join(branch))
+        } else when kind == "map" {
+            src_word := self.structs[id].field_types[0].clone()
+            src_id := struct_id_of(src_word.clone()).unwrap()
+            src_text := self.iter_field_text(recv.text.clone(), id, 0, src_word.clone(), span)
+            seg_src := self.iter_next_segment(Lowered { text: src_text, ty: src_word.clone() }, base_slot + self.field_offset(id, 0), src_id, span)?
+            src_opt_id := self.option_index(elem.clone())?
+            mut fun_ty := String("")
+            when parts.len() > 4 {
+                fun_ty = parts[4].clone()
+            }
+            f_text := self.iter_field_text(recv.text.clone(), id, 1, fun_ty.clone(), span)
+            unwrap_text := self.iter_unwrap_text(src_opt_id, seg_src.text.clone(), elem.clone())?
+            applied := join(words5(String("Call"), String("IndirectFunctionPointer"), fun_ty.clone(), String("2"), join(words3(f_text, unwrap_text, out_elem.clone()))))
+            for item in seg_src.items.clone() {
+                self.setup.push(item)
+            }
+            some_text := self.iter_some_text(opt_id, applied, enum_ty.clone())?
+            mut branch: Vec<String> = Vec()
+            branch.push(String("IfStatement"))
+            branch.push(self.iter_is_some_text(src_opt_id, seg_src.text.clone()))
+            branch.push(String("1"))
+            branch.push(join(words6(String("Let"), num(result_slot), enum_ty.clone(), some_text, num(span.start), num(span.end))))
+            branch.push(String("1"))
+            branch.push(String("Drop 0"))
+            self.setup.push(join(branch))
+        } else when kind == "take_while" {
+            src_word := self.structs[id].field_types[0].clone()
+            src_id := struct_id_of(src_word.clone()).unwrap()
+            src_text := self.iter_field_text(recv.text.clone(), id, 0, src_word.clone(), span)
+            seg_src := self.iter_next_segment(Lowered { text: src_text, ty: src_word.clone() }, base_slot + self.field_offset(id, 0), src_id, span)?
+            src_opt_id := self.option_index(elem.clone())?
+            mut fun_ty := String("")
+            when parts.len() > 4 {
+                fun_ty = parts[4].clone()
+            }
+            f_text := self.iter_field_text(recv.text.clone(), id, 2, fun_ty.clone(), span)
+            elem_slot := self.allocate(elem.clone())?
+            unwrap_text := self.iter_unwrap_text(src_opt_id, seg_src.text.clone(), elem.clone())?
+            elem_local := join(words5(String("Local"), num(elem_slot), elem.clone(), num(span.start), num(span.end)))
+            pred_text := join(words5(String("Call"), String("IndirectFunctionPointer"), fun_ty.clone(), String("2"), join(words3(f_text, elem_local, String("Bool")))))
+            moved_elem := join(words3(String("Move"), num(elem_slot), elem.clone()))
+            some_text := self.iter_some_text(opt_id, moved_elem, enum_ty.clone())?
+            done_text := self.iter_field_text(recv.text.clone(), id, 1, String("U64"), span)
+            not_done := join(words5(String("Binary"), String("Eq"), done_text, String("Integer 0 U64"), String("Bool")))
+            mut body_items: Vec<String> = Vec()
+            body_items.push(join(words6(String("Let"), num(elem_slot), elem.clone(), unwrap_text, num(span.start), num(span.end))))
+            mut branch: Vec<String> = Vec()
+            branch.push(String("IfStatement"))
+            branch.push(pred_text)
+            branch.push(String("2"))
+            branch.push(join(words6(String("Let"), num(result_slot), enum_ty.clone(), some_text, num(span.start), num(span.end))))
+            branch.push(String("Break"))
+            branch.push(String("3"))
+            branch.push(self.combinator_drop(elem_slot, elem.clone()))
+            branch.push(join(words4(String("FieldAssign"), num(base_slot + self.field_offset(id, 1)), String("U64"), String("Integer 1 U64"))))
+            branch.push(String("Break"))
+            body_items.push(join(branch))
+            body_items.push(self.combinator_drop(elem_slot, elem.clone()))
+            mut tokens: Vec<String> = Vec()
+            tokens.push(String("While"))
+            tokens.push(num(seg_src.items.len()))
+            for item in seg_src.items.clone() {
+                tokens.push(item)
+            }
+            tokens.push(self.iter_is_some_text(src_opt_id, seg_src.text.clone()))
+            tokens.push(num(body_items.len()))
+            for item in body_items.clone() {
+                tokens.push(item)
+            }
+            mut outer: Vec<String> = Vec()
+            outer.push(String("IfStatement"))
+            outer.push(not_done)
+            outer.push(String("1"))
+            outer.push(join(tokens))
+            outer.push(String("1"))
+            outer.push(String("Drop 0"))
+            self.setup.push(join(outer))
+        } else when kind == "filter" {
+            src_word := self.structs[id].field_types[0].clone()
+            src_id := struct_id_of(src_word.clone()).unwrap()
+            src_text := self.iter_field_text(recv.text.clone(), id, 0, src_word.clone(), span)
+            seg_src := self.iter_next_segment(Lowered { text: src_text, ty: src_word.clone() }, base_slot + self.field_offset(id, 0), src_id, span)?
+            src_opt_id := self.option_index(elem.clone())?
+            mut fun_ty := String("")
+            when parts.len() > 4 {
+                fun_ty = parts[4].clone()
+            }
+            f_text := self.iter_field_text(recv.text.clone(), id, 1, fun_ty.clone(), span)
+            elem_slot := self.allocate(elem.clone())?
+            unwrap_text := self.iter_unwrap_text(src_opt_id, seg_src.text.clone(), elem.clone())?
+            elem_local := join(words5(String("Local"), num(elem_slot), elem.clone(), num(span.start), num(span.end)))
+            pred_text := join(words5(String("Call"), String("IndirectFunctionPointer"), fun_ty.clone(), String("2"), join(words3(f_text, elem_local, String("Bool")))))
+            moved_elem := join(words3(String("Move"), num(elem_slot), elem.clone()))
+            some_text := self.iter_some_text(opt_id, moved_elem, enum_ty.clone())?
+            mut body_items: Vec<String> = Vec()
+            body_items.push(join(words6(String("Let"), num(elem_slot), elem.clone(), unwrap_text, num(span.start), num(span.end))))
+            mut branch: Vec<String> = Vec()
+            branch.push(String("IfStatement"))
+            branch.push(pred_text)
+            branch.push(String("2"))
+            branch.push(join(words6(String("Let"), num(result_slot), enum_ty.clone(), some_text, num(span.start), num(span.end))))
+            branch.push(String("Break"))
+            branch.push(String("1"))
+            branch.push(String("Drop 0"))
+            body_items.push(join(branch))
+            body_items.push(self.combinator_drop(elem_slot, elem.clone()))
+            mut tokens: Vec<String> = Vec()
+            tokens.push(String("While"))
+            tokens.push(num(seg_src.items.len()))
+            for item in seg_src.items.clone() {
+                tokens.push(item)
+            }
+            tokens.push(self.iter_is_some_text(src_opt_id, seg_src.text.clone()))
+            tokens.push(num(body_items.len()))
+            for item in body_items.clone() {
+                tokens.push(item)
+            }
+            self.setup.push(join(tokens))
+        } else when kind == "take_first" {
+            src_word := self.structs[id].field_types[0].clone()
+            src_id := struct_id_of(src_word.clone()).unwrap()
+            src_text := self.iter_field_text(recv.text.clone(), id, 0, src_word.clone(), span)
+            seg_src := self.iter_next_segment(Lowered { text: src_text, ty: src_word.clone() }, base_slot + self.field_offset(id, 0), src_id, span)?
+            src_opt_id := self.option_index(elem.clone())?
+            remaining_text := self.iter_field_text(recv.text.clone(), id, 1, String("U64"), span)
+            cond := join(words5(String("Binary"), String("Gt"), remaining_text.clone(), String("Integer 0 U64"), String("Bool")))
+            unwrap_text := self.iter_unwrap_text(src_opt_id, seg_src.text.clone(), elem.clone())?
+            some_text := self.iter_some_text(opt_id, unwrap_text, enum_ty.clone())?
+            decremented := join(words5(String("Binary"), String("Sub"), remaining_text, String("Integer 1 U64"), String("U64")))
+            mut then_items: Vec<String> = Vec()
+            for item in seg_src.items.clone() {
+                then_items.push(item)
+            }
+            mut inner: Vec<String> = Vec()
+            inner.push(String("IfStatement"))
+            inner.push(self.iter_is_some_text(src_opt_id, seg_src.text.clone()))
+            inner.push(String("2"))
+            inner.push(join(words6(String("Let"), num(result_slot), enum_ty.clone(), some_text, num(span.start), num(span.end))))
+            inner.push(join(words4(String("FieldAssign"), num(base_slot + self.field_offset(id, 1)), String("U64"), decremented)))
+            inner.push(String("1"))
+            inner.push(String("Drop 0"))
+            then_items.push(join(inner))
+            mut branch: Vec<String> = Vec()
+            branch.push(String("IfStatement"))
+            branch.push(cond)
+            branch.push(num(then_items.len()))
+            for item in then_items.clone() {
+                branch.push(item)
+            }
+            branch.push(String("1"))
+            branch.push(String("Drop 0"))
+            self.setup.push(join(branch))
+        } else when kind == "skip" {
+            src_word := self.structs[id].field_types[0].clone()
+            src_id := struct_id_of(src_word.clone()).unwrap()
+            src_text := self.iter_field_text(recv.text.clone(), id, 0, src_word.clone(), span)
+            remaining_text := self.iter_field_text(recv.text.clone(), id, 1, String("U64"), span)
+            cond := join(words5(String("Binary"), String("Gt"), remaining_text.clone(), String("Integer 0 U64"), String("Bool")))
+            seg_skip := self.iter_next_segment(Lowered { text: src_text.clone(), ty: src_word.clone() }, base_slot + self.field_offset(id, 0), src_id, span)?
+            src_temp_slot := self.local_slot_of(seg_skip.text.clone())
+            when src_temp_slot.is_none() {
+                return Result::Err(unsupported("iterator skip temporary"))
+            }
+            decremented := join(words5(String("Binary"), String("Sub"), remaining_text, String("Integer 1 U64"), String("U64")))
+            mut body_items: Vec<String> = Vec()
+            for item in seg_skip.items.clone() {
+                body_items.push(item)
+            }
+            body_items.push(self.combinator_drop(src_temp_slot.unwrap(), seg_skip.ty.clone()))
+            body_items.push(join(words4(String("FieldAssign"), num(base_slot + self.field_offset(id, 1)), String("U64"), decremented)))
+            mut tokens: Vec<String> = Vec()
+            tokens.push(String("While"))
+            tokens.push(String("0"))
+            tokens.push(cond)
+            tokens.push(num(body_items.len()))
+            for item in body_items.clone() {
+                tokens.push(item)
+            }
+            self.setup.push(join(tokens))
+            seg_final := self.iter_next_segment(Lowered { text: src_text, ty: src_word.clone() }, base_slot + self.field_offset(id, 0), src_id, span)?
+            for item in seg_final.items.clone() {
+                self.setup.push(item)
+            }
+            final_text = seg_final.text.clone()
+        } else when kind == "enumerate" {
+            src_word := self.structs[id].field_types[0].clone()
+            src_id := struct_id_of(src_word.clone()).unwrap()
+            src_text := self.iter_field_text(recv.text.clone(), id, 0, src_word.clone(), span)
+            seg_src := self.iter_next_segment(Lowered { text: src_text, ty: src_word.clone() }, base_slot + self.field_offset(id, 0), src_id, span)?
+            src_opt_id := self.option_index(elem.clone())?
+            mut fun_ty := String("")
+            when parts.len() > 4 {
+                fun_ty = parts[4].clone()
+            }
+            f_text := self.iter_field_text(recv.text.clone(), id, 2, fun_ty.clone(), span)
+            index_text := self.iter_field_text(recv.text.clone(), id, 1, String("U64"), span)
+            unwrap_text := self.iter_unwrap_text(src_opt_id, seg_src.text.clone(), elem.clone())?
+            applied := join(words5(String("Call"), String("IndirectFunctionPointer"), fun_ty.clone(), String("3"), join(words4(f_text, index_text.clone(), unwrap_text, out_elem.clone()))))
+            for item in seg_src.items.clone() {
+                self.setup.push(item)
+            }
+            some_text := self.iter_some_text(opt_id, applied, enum_ty.clone())?
+            incremented := join(words5(String("Binary"), String("Add"), index_text, String("Integer 1 U64"), String("U64")))
+            mut branch: Vec<String> = Vec()
+            branch.push(String("IfStatement"))
+            branch.push(self.iter_is_some_text(src_opt_id, seg_src.text.clone()))
+            branch.push(String("2"))
+            branch.push(join(words6(String("Let"), num(result_slot), enum_ty.clone(), some_text, num(span.start), num(span.end))))
+            branch.push(join(words4(String("FieldAssign"), num(base_slot + self.field_offset(id, 1)), String("U64"), incremented)))
+            branch.push(String("1"))
+            branch.push(String("Drop 0"))
+            self.setup.push(join(branch))
+        } else when kind == "zip" {
+            left_word := self.structs[id].field_types[0].clone()
+            left_id := struct_id_of(left_word.clone()).unwrap()
+            right_word := self.structs[id].field_types[1].clone()
+            right_id := struct_id_of(right_word.clone()).unwrap()
+            right_parts := self.iter_parts(right_id)
+            elem2 := right_parts[2].clone()
+            left_text := self.iter_field_text(recv.text.clone(), id, 0, left_word.clone(), span)
+            right_text := self.iter_field_text(recv.text.clone(), id, 1, right_word.clone(), span)
+            seg_left := self.iter_next_segment(Lowered { text: left_text, ty: left_word.clone() }, base_slot + self.field_offset(id, 0), left_id, span)?
+            seg_right := self.iter_next_segment(Lowered { text: right_text, ty: right_word.clone() }, base_slot + self.field_offset(id, 1), right_id, span)?
+            left_opt_id := self.option_index(elem.clone())?
+            right_opt_id := self.option_index(elem2.clone())?
+            mut fun_ty := String("")
+            when parts.len() > 4 {
+                fun_ty = parts[4].clone()
+            }
+            f_text := self.iter_field_text(recv.text.clone(), id, 2, fun_ty.clone(), span)
+            unwrap_left := self.iter_unwrap_text(left_opt_id, seg_left.text.clone(), elem.clone())?
+            unwrap_right := self.iter_unwrap_text(right_opt_id, seg_right.text.clone(), elem2.clone())?
+            applied := join(words5(String("Call"), String("IndirectFunctionPointer"), fun_ty.clone(), String("3"), join(words4(f_text, unwrap_left, unwrap_right, out_elem.clone()))))
+            some_text := self.iter_some_text(opt_id, applied, enum_ty.clone())?
+            mut inner: Vec<String> = Vec()
+            inner.push(String("IfStatement"))
+            inner.push(self.iter_is_some_text(right_opt_id, seg_right.text.clone()))
+            inner.push(String("1"))
+            inner.push(join(words6(String("Let"), num(result_slot), enum_ty.clone(), some_text, num(span.start), num(span.end))))
+            inner.push(String("1"))
+            inner.push(String("Drop 0"))
+            mut outer_items: Vec<String> = Vec()
+            for item in seg_right.items.clone() {
+                outer_items.push(item)
+            }
+            outer_items.push(join(inner))
+            for item in seg_left.items.clone() {
+                self.setup.push(item)
+            }
+            mut branch: Vec<String> = Vec()
+            branch.push(String("IfStatement"))
+            branch.push(self.iter_is_some_text(left_opt_id, seg_left.text.clone()))
+            branch.push(num(outer_items.len()))
+            for item in outer_items.clone() {
+                branch.push(item)
+            }
+            branch.push(String("1"))
+            branch.push(String("Drop 0"))
+            self.setup.push(join(branch))
+        } else {
+            return Result::Err(unsupported("iterator kind"))
+        }
+        mut items: Vec<String> = Vec()
+        mut kept_setup: Vec<String> = Vec()
+        mut at: u64 = 0
+        while at < self.setup.len() {
+            when at < setup_before {
+                kept_setup.push(self.setup[at].clone())
+            } else {
+                items.push(self.setup[at].clone())
+            }
+            at += 1
+        }
+        self.setup = kept_setup
+        return Result::Ok(IterNext { text: final_text, ty: enum_ty, items: items })
+    }
+
+    fun iter_next(mut self, recv: Lowered, base_slot: u64, id: u64, span: ast::Span) -> Result<Lowered, String> {
+        seg := self.iter_next_segment(recv.clone(), base_slot, id, span)?
+        for item in seg.items.clone() {
+            self.setup.push(item)
+        }
+        return Result::Ok(Lowered { text: seg.text.clone(), ty: seg.ty.clone() })
+    }
+
+    fun iter_collect(mut self, recv: Lowered, base_slot: u64, id: u64, span: ast::Span) -> Result<Lowered, String> {
+        parts := self.iter_parts(id)
+        kind := parts[1].clone()
+        elem := parts[2].clone()
+        mut result_elem := elem.clone()
+        when kind == "map" || kind == "enumerate" || kind == "zip" {
+            result_elem = parts[3].clone()
+        }
+        result_ty := join(words2(String("Vec"), result_elem.clone()))
+        seg := self.iter_next_segment(recv.clone(), base_slot, id, span)?
+        opt_id := self.option_index(result_elem.clone())?
+        result_slot := self.allocate(result_ty.clone())?
+        self.declare(Local { name: String(" iterator collect"), slot: result_slot, ty: result_ty.clone(), mutable: false })
+        empty := join(words5(String("Call"), String("Vec"), String("New"), result_elem.clone(), join(words2(String("0"), result_ty.clone()))))
+        self.setup.push(join(words6(String("Let"), num(result_slot), result_ty.clone(), empty, num(span.start), num(span.end))))
+        val_slot := self.allocate(result_elem.clone())?
+        unwrap_text := self.iter_unwrap_text(opt_id, seg.text.clone(), result_elem.clone())?
+        result_local := join(words5(String("Local"), num(result_slot), result_ty.clone(), num(span.start), num(span.end)))
+        moved_val := join(words3(String("Move"), num(val_slot), result_elem.clone()))
+        push_text := join(words6(String("Vec"), String("Push"), result_elem.clone(), String("2"), result_local, moved_val))
+        mut body_items: Vec<String> = Vec()
+        body_items.push(join(words6(String("Let"), num(val_slot), result_elem.clone(), unwrap_text, num(span.start), num(span.end))))
+        body_items.push(join(words2(String("CallStatement"), push_text)))
+        body_items.push(self.combinator_drop(val_slot, result_elem.clone()))
+        cond := self.iter_is_some_text(opt_id, seg.text.clone())
+        mut tokens: Vec<String> = Vec()
+        tokens.push(String("While"))
+        tokens.push(num(seg.items.len()))
+        for item in seg.items.clone() {
+            tokens.push(item)
+        }
+        tokens.push(cond)
+        tokens.push(num(body_items.len()))
+        for item in body_items.clone() {
+            tokens.push(item)
+        }
+        self.setup.push(join(tokens))
+        return Result::Ok(Lowered { text: join(words3(String("Move"), num(result_slot), result_ty.clone())), ty: result_ty.clone() })
+    }
+
+    // An iterator value as a plain local: a local stays in place; an owned temporary (a
+    // `Move` of one, as `v.iter()` and the adapters return) is bound to a hidden local.
+    fun iter_materialize(mut self, value: Lowered, span: ast::Span) -> Result<Lowered, String> {
+        when value.text.starts_with("Local ") {
+            return Result::Ok(value)
+        }
+        when value.text.starts_with("Move ") {
+            hidden := self.allocate(value.ty.clone())?
+            self.declare(Local { name: String(" iterator temporary"), slot: hidden, ty: value.ty.clone(), mutable: true })
+            self.setup.push(join(words6(String("Let"), num(hidden), value.ty.clone(), value.text.clone(), num(span.start), num(span.end))))
+            return Result::Ok(Lowered { text: join(words5(String("Local"), num(hidden), value.ty.clone(), num(span.start), num(span.end))), ty: value.ty.clone() })
+        }
+        return Result::Err(diagnostic("R0235", span.start, span.end, String("an iterator must be a local variable"), String("assign it to a local first: `mut it := v.iter()`")))
+    }
+
+    // The function value a lazy combinator stores: a named function or a typed lambda without
+    // captures, as a `FunctionAddress` of its `FunctionPointer` type word.
+    fun iter_function_value(mut self, argument: u64, expected_params: Vec<String>, span: ast::Span) -> Result<IterFun, String> {
+        found := self.lambda_source(argument)
+        when found.is_none() {
+            aspan := self.expr_span_of(argument)
+            return Result::Err(diagnostic("R0235", aspan.start, aspan.end, String("a lazy combinator needs a named function or a typed lambda without captures"), String("use the eager Vec combinators for `x => ...`, or bind a typed lambda")))
+        }
+        info := found.unwrap()
+        when !info.is_function {
+            return Result::Err(diagnostic("R0235", info.start, info.end, String("a lazy combinator needs a named function or a typed lambda without captures"), String("use the eager Vec combinators for `x => ...`, or bind a typed lambda")))
+        }
+        when self.closure_binding(info.function.clone()).is_some() {
+            return Result::Err(diagnostic("R0235", info.start, info.end, String("a closure cannot be stored in a lazy iterator yet"), String("use the eager Vec combinators for captures")))
+        }
+        when info.function.starts_with("__lambda_") {
+            caps := self.lambda_captures(info.function.clone())
+            when !caps.is_empty() {
+                return Result::Err(diagnostic("R0235", info.start, info.end, String("a lambda that captures local variables cannot be stored in a lazy iterator yet"), String("use the eager Vec combinators for captures")))
+            }
+        }
+        id := self.signature_index(info.function.clone())?
+        params := self.signatures[id].params.clone()
+        when params.len() != expected_params.len() {
+            return Result::Err(diagnostic("R0211", info.start, info.end, String("the function does not take the arguments this combinator passes"), String("")))
+        }
+        mut at: u64 = 0
+        while at < params.len() {
+            when params[at] != expected_params[at] {
+                return Result::Err(unsupported("lazy combinator function type"))
+            }
+            at += 1
+        }
+        ret := self.signatures[id].ret.clone()
+        mut fun_ty := String("FunctionPointer ")
+        fun_ty.append(String(params.len()))
+        for param in params.clone() {
+            fun_ty.append(" ")
+            fun_ty.append(param.clone())
+        }
+        when ret.is_empty() {
+            fun_ty.append(" -")
+        } else {
+            fun_ty.append(" + ")
+            fun_ty.append(ret.clone())
+        }
+        fun_ty.append(" 0")
+        text := join(words3(String("FunctionAddress"), num(id), fun_ty.clone()))
+        return Result::Ok(IterFun { text: text, ty: fun_ty, ret: ret })
+    }
+
+    fun iter_method(mut self, receiver: u64, recv: Lowered, id: u64, name: String, arguments: Vec<u64>, span: ast::Span) -> Result<Lowered, String> {
+        recv2 := self.iter_materialize(recv.clone(), span)?
+        slot_option := self.local_slot_of(recv2.text.clone())
+        when slot_option.is_none() {
+            return Result::Err(diagnostic("R0235", span.start, span.end, String("an iterator must be a local variable"), String("assign it to a local first: `mut it := v.iter()`")))
+        }
+        slot := slot_option.unwrap()
+        when name == "next" || name == "collect" {
+            when !arguments.is_empty() {
+                return Result::Err(unsupported("iterator argument count"))
+            }
+            when name == "next" {
+                return self.iter_next(recv2.clone(), slot, id, span)
+            }
+            return self.iter_collect(recv2.clone(), slot, id, span)
+        }
+        parts := self.iter_parts(id)
+        elem := parts[2].clone()
+        mut expected: u64 = 1
+        when name == "zip" {
+            expected = 2
+        }
+        when arguments.len() != expected {
+            mut message := String("`")
+            message.append(name.clone())
+            message.append("` expects ")
+            message.append(String(expected))
+            when expected == 1 {
+                message.append(" argument but got ")
+            } else {
+                message.append(" arguments but got ")
+            }
+            message.append(String(arguments.len()))
+            return Result::Err(diagnostic("R0211", span.start, span.end, message, String("")))
+        }
+        mut fun_value := IterFun { text: String(""), ty: String(""), ret: String("") }
+        mut elem2 := String("")
+        mut other_local := String("")
+        mut other_ty_word := String("")
+        mut other_move := String("")
+        mut count_text := String("")
+        mut out_elem := elem.clone()
+        when name == "map" || name == "filter" || name == "take_while" {
+            mut params: Vec<String> = Vec()
+            params.push(elem.clone())
+            fun_value = self.iter_function_value(arguments[0], params, span)?
+        } else when name == "enumerate" {
+            mut params: Vec<String> = Vec()
+            params.push(String("U64"))
+            params.push(elem.clone())
+            fun_value = self.iter_function_value(arguments[0], params, span)?
+        } else when name == "zip" {
+            other := self.receiver(arguments[0])?
+            other_id := struct_id_of(other.ty.clone())
+            when other_id.is_some() && self.structs[other_id.unwrap()].name.starts_with("$RynIter|") {
+                elem2 = self.iter_parts(other_id.unwrap())[2].clone()
+                other_ty_word = other.ty.clone()
+                other_local_lowered := self.iter_materialize(other.clone(), span)?
+                other_local = other_local_lowered.text.clone()
+                other_slot := self.local_slot_of(other_local.clone())
+                when other_slot.is_none() {
+                    return Result::Err(unsupported("zip iterator receiver"))
+                }
+                other_move = join(words3(String("Move"), num(other_slot.unwrap()), other_ty_word.clone()))
+            } else {
+                found2 := vec_element_of(other.ty.clone())
+                when found2.is_none() {
+                    zip_span := self.expr_span_of(arguments[0])
+                    return Result::Err(diagnostic("R0212", zip_span.start, zip_span.end, String("the other argument of `zip` must be a `Vec` or an iterator"), String("")))
+                }
+                elem2 = found2.unwrap()
+                was_local_other := other.text.starts_with("Local ")
+                source2 := self.combinator_source(other.clone(), elem2.clone(), span)?
+                other_iter := self.iter_value_from_vec(source2, elem2.clone(), was_local_other, span)?
+                other_ty_word = other_iter.ty.clone()
+                other_local_lowered := self.iter_materialize(other_iter.clone(), span)?
+                other_local = other_local_lowered.text.clone()
+                other_slot := self.local_slot_of(other_local.clone())
+                when other_slot.is_none() {
+                    return Result::Err(unsupported("zip iterator receiver"))
+                }
+                other_move = join(words3(String("Move"), num(other_slot.unwrap()), other_ty_word.clone()))
+            }
+            mut params: Vec<String> = Vec()
+            params.push(elem.clone())
+            params.push(elem2.clone())
+            fun_value = self.iter_function_value(arguments[1], params, span)?
+        } else when name == "take_first" || name == "skip" {
+            lowered_count := self.expression(arguments[0], String("U64"))?
+            when lowered_count.ty != "U64" {
+                mut message := String("the count of `")
+                message.append(name.clone())
+                message.append("` must be `u64`")
+                count_span := self.expr_span_of(arguments[0])
+                return Result::Err(diagnostic("R0212", count_span.start, count_span.end, message, String("")))
+            }
+            count_text = lowered_count.text.clone()
+        } else {
+            return Result::Err(unsupported("iterator method"))
+        }
+        when name == "map" || name == "enumerate" || name == "zip" {
+            when fun_value.ret.is_empty() {
+                mut message := String("the body of a `")
+                message.append(name.clone())
+                message.append("` must produce a value")
+                return Result::Err(diagnostic("R0212", span.start, span.end, message, String("")))
+            }
+            out_elem = fun_value.ret.clone()
+        } else when name == "filter" || name == "take_while" {
+            when fun_value.ret != "Bool" {
+                mut message := String("the predicate of `")
+                message.append(name.clone())
+                message.append("` must return `bool`")
+                return Result::Err(diagnostic("R0212", span.start, span.end, message, String("")))
+            }
+        }
+        mut field_names: Vec<String> = Vec()
+        mut field_types: Vec<String> = Vec()
+        mut field_values: Vec<String> = Vec()
+        moved_source := join(words3(String("Move"), num(slot), recv2.ty.clone()))
+        when name == "zip" {
+            field_names.push(String("left"))
+            field_types.push(recv2.ty.clone())
+            field_values.push(moved_source.clone())
+            field_names.push(String("right"))
+            field_types.push(other_ty_word.clone())
+            field_values.push(other_move.clone())
+            field_names.push(String("f"))
+            field_types.push(fun_value.ty.clone())
+            field_values.push(fun_value.text.clone())
+        } else when name == "take_first" || name == "skip" {
+            field_names.push(String("source"))
+            field_types.push(recv2.ty.clone())
+            field_values.push(moved_source.clone())
+            field_names.push(String("remaining"))
+            field_types.push(String("U64"))
+            field_values.push(count_text.clone())
+        } else when name == "enumerate" {
+            field_names.push(String("source"))
+            field_types.push(recv2.ty.clone())
+            field_values.push(moved_source.clone())
+            field_names.push(String("index"))
+            field_types.push(String("U64"))
+            field_values.push(String("Integer 0 U64"))
+            field_names.push(String("f"))
+            field_types.push(fun_value.ty.clone())
+            field_values.push(fun_value.text.clone())
+        } else when name == "take_while" {
+            field_names.push(String("source"))
+            field_types.push(recv2.ty.clone())
+            field_values.push(moved_source.clone())
+            field_names.push(String("done"))
+            field_types.push(String("U64"))
+            field_values.push(String("Integer 0 U64"))
+            field_names.push(String("f"))
+            field_types.push(fun_value.ty.clone())
+            field_values.push(fun_value.text.clone())
+        } else {
+            field_names.push(String("source"))
+            field_types.push(recv2.ty.clone())
+            field_values.push(moved_source.clone())
+            field_names.push(String("f"))
+            field_types.push(fun_value.ty.clone())
+            field_values.push(fun_value.text.clone())
+        }
+        adapter_key := self.iter_key(name.clone(), elem.clone(), out_elem.clone(), fun_value.ty.clone())
+        adapter_id := self.mint_iter_struct(adapter_key, field_names, field_types)
+        recv_name := self.receiver_local_name(receiver)
+        when recv_name.is_some() {
+            rspan := self.expr_span_of(receiver)
+            self.pending_moves.push(MovedValue { name: recv_name.unwrap(), slot: slot, start: rspan.start, end: rspan.end, part: false })
+        }
+        mut fields_text := String("")
+        mut at: u64 = 0
+        while at < field_values.len() {
+            fields_text.append(" ")
+            fields_text.append(String(at))
+            fields_text.append(" ")
+            fields_text.append(field_values[at].clone())
+            at += 1
+        }
+        mut st_text := join(words3(String("StructValue"), num(adapter_id), num(field_values.len())))
+        st_text.append(fields_text.clone())
+        result_slot := self.allocate(struct_word(adapter_id))?
+        self.declare(Local { name: String(" iterator"), slot: result_slot, ty: struct_word(adapter_id), mutable: true })
+        self.setup.push(join(words6(String("Let"), num(result_slot), struct_word(adapter_id), st_text, num(span.start), num(span.end))))
+        return Result::Ok(Lowered { text: join(words3(String("Move"), num(result_slot), struct_word(adapter_id))), ty: struct_word(adapter_id) })
     }
 
     // The `Vec` combinators on a `Vec`: the lambda argument is applied in the caller, once per

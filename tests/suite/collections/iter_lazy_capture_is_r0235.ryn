@@ -1,0 +1,12 @@
+// test: fail
+// code: R0235
+// msg: a lambda that captures local variables cannot be stored in a lazy iterator yet
+// A lazy adapter stores its function, so a capturing lambda cannot be used there yet; the
+// eager Vec combinators apply capturing lambdas in the caller instead.
+fun main() {
+    mut v: Vec<i32> = Vec()
+    v.push(1)
+    limit := 10 as i32
+    r := v.iter().map((x: i32) => x + limit).collect()
+    echo r.len()
+}

@@ -152,6 +152,10 @@ Useful options: `--release` (outputs go to `build/release`), `-o/--output <path>
   that scope, reading its captures on every call. A closure cannot escape its function yet
   (returning or storing one is `R0235`); a typed lambda that captures can likewise be bound and
   called there, or passed to a combinator.
+- Lazy iterators: `v.iter()` with `next()` and `collect()`, plus lazy adapters `map`, `filter`,
+  `take_while`, `take_first`, `skip`, `enumerate` and `zip` that do no work until pulled. An
+  adapter's function is a named function or a typed lambda without captures (capturing lambdas
+  use the eager combinators above).
 
 The full language surface, including known limits, is documented in
 [docs/language-0.2.md](docs/language-0.2.md); ownership rules are in
