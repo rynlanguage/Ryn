@@ -1,0 +1,31 @@
+// test: run
+// out: 4
+// out: 2
+// out: 8
+// out: 2
+// out: 4
+// out: 10
+// out: true
+// out: true
+// out: false
+// `map`, `filter`, `fold`, `any` and `all` on a Vec apply their lambda in the caller, once per
+// element, and produce a new Vec (or the folded value, or the flag) without consuming the source.
+fun main() {
+    mut v: Vec<i32> = Vec()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    v.push(4)
+    w := v.map(x => x * 2)
+    echo w.len()
+    echo w[0]
+    echo w[3]
+    evens := v.filter(x => x % 2 == 0)
+    echo evens.len()
+    echo evens[1]
+    total := v.fold(0 as i32, (a, x) => a + x)
+    echo total
+    echo v.any(x => x > 3)
+    echo v.all(x => x > 0)
+    echo v.all(x => x > 1)
+}

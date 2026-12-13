@@ -144,6 +144,9 @@ Useful options: `--release` (outputs go to `build/release`), `-o/--output <path>
   and UTF-8 strings with `\u{...}` escapes.
 - `extern "C"` imports, `#[repr(C)]` records, raw pointers, function pointers and callbacks.
 - `?` propagation, `??` null-coalescing, `?.` optional field access, and pipes `value |> f`.
+- `Vec` combinators `map`, `filter`, `fold`, `any`, `all` and `for_each` take a lambda or a function
+  name. The lambda is applied in the caller, once per element, so it reads captured locals (moving a
+  capture is `R0240`).
 
 The full language surface, including known limits, is documented in
 [docs/language-0.2.md](docs/language-0.2.md); ownership rules are in

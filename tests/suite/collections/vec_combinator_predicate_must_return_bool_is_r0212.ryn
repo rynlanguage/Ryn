@@ -1,0 +1,10 @@
+// test: fail
+// code: R0212
+// msg: the predicate of `filter` must return `bool`, not `i32`
+// The predicate of `filter` (and of `any`/`all`) has to produce a bool.
+fun main() {
+    mut v: Vec<i32> = Vec()
+    v.push(1)
+    w := v.filter(x => x + 1)
+    echo w.len()
+}

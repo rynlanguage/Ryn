@@ -1,0 +1,10 @@
+// test: fail
+// code: R0211
+// msg: this combinator passes 1 argument(s) to its lambda, not 2
+// `map` passes one argument (the element) to its lambda.
+fun main() {
+    mut v: Vec<i32> = Vec()
+    v.push(1)
+    w := v.map((a, b) => a)
+    echo w.len()
+}

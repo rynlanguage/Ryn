@@ -1,0 +1,51 @@
+// test: run
+// out: 1
+// out: 3
+// out: 6
+// out: 1
+// out: 2
+// out: 3
+// out: 3
+// out: 30
+// out: 0
+// out: false
+// out: true
+// out: 2
+// out: abb
+// A combinator lambda reads the caller's locals (captures), a named function or a typed lambda
+// works as the argument too, and `for_each` runs a void body per element. Owned elements and an
+// owned accumulator move through the loop and are dropped exactly once.
+fun double(x: i32) -> i32 => x * 2
+
+fun print_total(x: i32) {
+    echo x
+}
+
+fun main() {
+    mut v: Vec<i32> = Vec()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    limit := 2 as i32
+    big := v.filter(x => x > limit)
+    echo big.len()
+    echo big[0]
+    named := v.map(double)
+    echo named[2]
+    v.for_each(print_total)
+    mut sink: Vec<i32> = Vec()
+    v.for_each(x => sink.push(x * 10))
+    echo sink.len()
+    echo sink[2]
+    empty: Vec<i32> = Vec()
+    echo empty.map(x => x * 2).len()
+    echo empty.any(x => x > 0)
+    echo empty.all(x => x > 0)
+    words: Vec<String> = Vec()
+    words.push(String("a"))
+    words.push(String("bb"))
+    lens := words.map(w => w.len())
+    echo lens[1]
+    joined := words.fold(String(""), (a, w) => a.concat(w))
+    echo joined
+}

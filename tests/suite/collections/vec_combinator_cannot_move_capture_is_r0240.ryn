@@ -1,0 +1,13 @@
+// test: fail
+// code: R0240
+// msg: cannot move a captured value inside a lambda body
+// A lambda body runs once per element, so it may read a captured local but not move it.
+fun consume(s: String) -> i32 => s.len() as i32
+
+fun main() {
+    mut v: Vec<i32> = Vec()
+    v.push(1)
+    s := String("hi")
+    w := v.map(x => consume(s))
+    echo w[0]
+}

@@ -24,6 +24,40 @@ pub struct Lowered {
     ty: String,
 }
 
+// Where a combinator argument came from: an untyped lambda (`x => body`, the parser's `$lambda`
+// call with its parameter names and its body), or a function name (`v.map(double)`, a typed
+// lambda lifted by the parser included).
+#[derive(Clone)]
+pub struct LambdaSource {
+    names: Vec<String>,
+    body: u64,
+    function: String,
+    is_function: bool,
+    start: u64,
+    end: u64,
+}
+
+// A combinator argument lowered against the slots it is applied to: the expression text that
+// produces one result. `statement` is set when the body is a call without a result, which an
+// embedding statement runs with `CallStatement`; value contexts refuse it by its empty type.
+#[derive(Clone)]
+pub struct LambdaApplied {
+    text: String,
+    ty: String,
+    statement: bool,
+}
+
+// The parts of a method call node, for lowering a lambda body that is one.
+#[derive(Clone)]
+pub struct MethodCallParts {
+    receiver: u64,
+    name: String,
+    type_arguments: Vec<u64>,
+    arguments: Vec<u64>,
+    start: u64,
+    end: u64,
+}
+
 // A function's IR-level signature: parameter type words and the result word ("" for none), and
 // the visibility the bootstrap checks for a call from another module (`R0425`).
 // Whether a move with this name and span is in `moved`.
@@ -10064,15 +10098,15 @@ extend Lowering {
         }
         element := vec_element_of(ty.clone())
         when element.is_some() {
-            return self.vec_method(recv, element.unwrap(), name, arguments)
+            return self.vec_method(recv, element.unwrap(), name, arguments, span)
         }
         vec_ref := reference_inner(ty.clone())
-        when vec_ref.is_some() && (name == "len" || name == "is_empty" || name == "capacity" || name == "first" || name == "last" || name == "get" || name == "as_slice" || name == "slice") {
+        when vec_ref.is_some() && (name == "len" || name == "is_empty" || name == "capacity" || name == "first" || name == "last" || name == "get" || name == "as_slice" || name == "slice" || name == "map" || name == "filter" || name == "fold" || name == "any" || name == "all" || name == "for_each") {
             vec_inner := vec_ref.unwrap()
             ref_element := vec_element_of(vec_inner.clone())
             when ref_element.is_some() {
                 viewed := Lowered { text: join(words3(String("Dereference"), recv.text.clone(), vec_inner.clone())), ty: vec_inner }
-                return self.vec_method(viewed, ref_element.unwrap(), name, arguments)
+                return self.vec_method(viewed, ref_element.unwrap(), name, arguments, span)
             }
         }
         when ty == "OwnedString" {
@@ -10096,7 +10130,12 @@ extend Lowering {
         return Result::Err(unsupported("method on this type"))
     }
 
-    fun vec_method(mut self, recv: Lowered, element: String, name: String, arguments: Vec<u64>) -> Result<Lowered, String> {
+    fun vec_method(mut self, recv: Lowered, element: String, name: String, arguments: Vec<u64>, span: ast::Span) -> Result<Lowered, String> {
+        // `map`, `filter`, `fold`, `any`, `all` and `for_each` are not table rows: their lambda
+        // argument is lowered in the caller, over a generated loop (see `vec_combinator`).
+        when name == "map" || name == "filter" || name == "fold" || name == "any" || name == "all" || name == "for_each" {
+            return self.vec_combinator(recv, element.clone(), name.clone(), arguments, span)
+        }
         when name == "get" || name == "first" || name == "last" {
             option_id := self.option_index(element.clone())?
             mut index_text := String("")
@@ -10324,6 +10363,11 @@ extend Lowering {
         when lowered.text.starts_with("Integer ") {
             return Result::Ok(lowered)
         }
+        // A method whose lowered form is a plain local or a move of one (a combinator result)
+        // is already a value expression, not a call target.
+        when lowered.text.starts_with("Move ") || lowered.text.starts_with("Local ") {
+            return Result::Ok(lowered)
+        }
         when name == "as_slice" && is_slice_word(lowered.ty.clone()) && !lowered.text.starts_with("VecSlice ") { return Result::Ok(lowered) }
         // `find` yields an `Option<u64>` made from the signed position the runtime returns.
         when lowered.text.starts_with("String FindStr") || lowered.text.starts_with("String FindString") {
@@ -10351,12 +10395,19 @@ extend Lowering {
             when !lowered.ty.is_empty() {
                 return Result::Err(unsupported("value in the middle of a method chain"))
             }
-            items.push(join(words2(String("CallStatement"), lowered.text)))
+            when lowered.text.starts_with("Integer ") {
+                // A void combinator (`for_each`) computed its result in the setup; nothing is left to call.
+                items.push(String("Drop 0"))
+            } else {
+                items.push(join(words2(String("CallStatement"), lowered.text)))
+            }
         }
         last := self.method_target(root, name, Vec(), arguments, span)?
         when is_slice_word(last.ty.clone()) && !last.text.starts_with("VecSlice ") {
             slot := self.allocate(last.ty.clone())?
             items.push(join(words6(String("Let"), num(slot), last.ty, last.text, num(span.start), num(span.end))))
+        } else when last.ty.is_empty() && last.text.starts_with("Integer ") {
+            items.push(String("Drop 0"))
         } else { items.push(join(words2(String("CallStatement"), last.text))) }
         when items.len() == 1 {
             self.statements.push(items[0].clone())
@@ -10868,7 +10919,7 @@ extend Lowering {
             when receiver_value.text.starts_with("ReferenceField ") {
                 receiver_value = Lowered { text: receiver_value.text.slice(0, receiver_value.text.len() - 1).concat("1"), ty: receiver_value.ty.clone() }
             }
-            lowered := self.vec_method(receiver_value, vec_element.unwrap(), String("index"), arguments)?
+            lowered := self.vec_method(receiver_value, vec_element.unwrap(), String("index"), arguments, span)?
             when !expected.is_empty() && expected != lowered.ty {
                 return Result::Err(unsupported("index result type"))
             }
@@ -11747,6 +11798,351 @@ extend Lowering {
         items.push(scope_drop)
         self.statements.push(join(block_of(items)))
         return Result::Ok(false)
+    }
+
+    // The `Drop` statement for one slot of `ty` (`Drop 0` when the type owns nothing), as
+    // `owned_drop` writes it for a whole scope.
+    fun combinator_drop(self, slot: u64, ty: String) -> String {
+        parts := self.owned_parts(ty.clone(), slot)
+        when parts.is_empty() {
+            return String("Drop 0")
+        }
+        mut tokens: Vec<String> = Vec()
+        tokens.push(String("Drop"))
+        tokens.push(num(parts.len() / 2))
+        for part in parts.clone() {
+            tokens.push(part)
+        }
+        return join(tokens)
+    }
+
+    // The source of a combinator argument at `index`: a `$lambda` call or a function name.
+    fun lambda_source(self, index: u64) -> Option<LambdaSource> {
+        return choose self.program.exprs[index] {
+            ast::ExprTree::CallE(callee, _ta, args, span) => self.lambda_call_source(callee, args, span),
+            ast::ExprTree::NameRef(name, span) => Option::Some(LambdaSource { names: Vec<String>(), body: 0, function: name, is_function: true, start: span.start, end: span.end }),
+            _ => Option::None,
+        }
+    }
+
+    fun lambda_call_source(self, callee: String, args: Vec<u64>, span: ast::Span) -> Option<LambdaSource> {
+        when callee != "$lambda" || args.len() != 2 {
+            return Option::None
+        }
+        csv := choose self.program.exprs[args[0]] {
+            ast::ExprTree::StrLit(text, _s) => Option::Some(text),
+            _ => Option::None,
+        }
+        when csv.is_none() {
+            return Option::None
+        }
+        text := csv.unwrap()
+        mut names: Vec<String> = Vec()
+        when !text.is_empty() {
+            for part in text.split(",") {
+                names.push(part)
+            }
+        }
+        return Option::Some(LambdaSource { names: names, body: args[1], function: String(""), is_function: false, start: span.start, end: span.end })
+    }
+
+    // The parts of the method call at `index`, when it is one.
+    fun method_call_source(self, index: u64) -> Option<MethodCallParts> {
+        return choose self.program.exprs[index] {
+            ast::ExprTree::MethodCallE(receiver, name, type_arguments, arguments, span) => Option::Some(MethodCallParts { receiver: receiver, name: name, type_arguments: type_arguments, arguments: arguments, start: span.start, end: span.end }),
+            _ => Option::None,
+        }
+    }
+
+    // Whether `slot` is one of `slots`.
+    fun slot_among(self, slots: Vec<u64>, slot: u64) -> bool {
+        for known in slots.clone() {
+            when known == slot {
+                return true
+            }
+        }
+        return false
+    }
+
+    // One application of a combinator argument. A lambda's body is lowered with its parameters
+    // bound to `slots` (of `types`), in the caller's scope: a local the body reads is a capture,
+    // read at each application. The parameters go out of scope afterwards, and a move of a
+    // captured local inside the body is `R0240`. A function name becomes a call of that function.
+    fun apply_lambda(mut self, argument: u64, slots: Vec<u64>, types: Vec<String>, expected: String) -> Result<LambdaApplied, String> {
+        found := self.lambda_source(argument)
+        when found.is_none() {
+            span := self.expr_span_of(argument)
+            return Result::Err(diagnostic("R0206", span.start, span.end, String("expected a lambda or a function name here"), String("write `x => ...` or pass a named function")))
+        }
+        source := found.unwrap()
+        when source.is_function {
+            id := self.signature_index(source.function.clone())?
+            params := self.signatures[id].params.clone()
+            when params.len() != types.len() {
+                return Result::Err(diagnostic("R0211", source.start, source.end, String("the function does not take the arguments this combinator passes"), String("")))
+            }
+            mut at: u64 = 0
+            while at < types.len() {
+                when params[at] != types[at] {
+                    return Result::Err(unsupported("combinator function argument type"))
+                }
+                at += 1
+            }
+            ret := self.signatures[id].ret.clone()
+            mut tokens: Vec<String> = Vec()
+            tokens.push(String("Function"))
+            tokens.push(num(id))
+            tokens.push(num(types.len()))
+            at = 0
+            while at < types.len() {
+                when self.owns(types[at].clone()) {
+                    tokens.push(join(words3(String("Move"), num(slots[at]), types[at].clone())))
+                } else {
+                    tokens.push(join(words5(String("Local"), num(slots[at]), types[at].clone(), num(source.start), num(source.end))))
+                }
+                at += 1
+            }
+            when ret.is_empty() {
+                return Result::Ok(LambdaApplied { text: join(tokens), ty: ret, statement: true })
+            }
+            return Result::Ok(LambdaApplied { text: join(words3(String("Call"), join(tokens), ret.clone())), ty: ret, statement: false })
+        }
+        when source.names.len() != types.len() {
+            mut message := String("this combinator passes ")
+            message.append(String(types.len()))
+            message.append(" argument(s) to its lambda, not ")
+            message.append(String(source.names.len()))
+            return Result::Err(diagnostic("R0211", source.start, source.end, message, String("name every parameter the combinator passes")))
+        }
+        saved_visible := self.visible
+        setup_before := self.setup.len()
+        moves_before := self.pending_moves.len()
+        mut at: u64 = 0
+        while at < types.len() {
+            self.declare(Local { name: source.names[at].clone(), slot: slots[at], ty: types[at].clone(), mutable: false })
+            at += 1
+        }
+        mut lowered := Lowered { text: String(""), ty: String("") }
+        mut statement_form := false
+        call := self.method_call_source(source.body)
+        when call.is_some() {
+            parts := call.unwrap()
+            target := self.method_target(parts.receiver, parts.name.clone(), parts.type_arguments.clone(), parts.arguments.clone(), ast::Span { start: parts.start, end: parts.end })?
+            when target.ty.is_empty() {
+                lowered = target
+                statement_form = true
+            } else {
+                lowered = Lowered { text: join(words3(String("Call"), target.text.clone(), target.ty.clone())), ty: target.ty.clone() }
+            }
+        } else {
+            lowered = self.expression(source.body, expected.clone())?
+            when lowered.ty.is_empty() {
+                statement_form = true
+            }
+        }
+        self.visible = saved_visible
+        self.drop_borrows_from(saved_visible)
+        self.drop_origins_from(saved_visible)
+        when self.setup.len() > setup_before {
+            return Result::Err(unsupported("a lambda body that needs its own setup statements"))
+        }
+        mut kept: Vec<MovedValue> = Vec()
+        all_moves := self.pending_moves.clone()
+        at = 0
+        while at < all_moves.len() {
+            moved := all_moves[at]
+            when at < moves_before || self.slot_among(slots.clone(), moved.slot) {
+                kept.push(moved.clone())
+            } else {
+                return Result::Err(diagnostic("R0240", moved.start, moved.end, String("cannot move a captured value inside a lambda body"), String("a capture is read on every application; clone it at the call site or take it as a parameter")))
+            }
+            at += 1
+        }
+        self.pending_moves = kept
+        return Result::Ok(LambdaApplied { text: lowered.text, ty: lowered.ty, statement: statement_form })
+    }
+
+    // `map`, `filter`, `fold`, `any`, `all` and `for_each` on a `Vec`: the lambda argument is
+    // applied in the caller, once per element, by a loop the lowering writes into the enclosing
+    // statement's setup, as `foreach_statement` writes its loop. The result (or the accumulator,
+    // or the flag) is a hidden local the setup binds first; the lowered expression moves it out,
+    // so the statement that owns it drops what is left. A receiver that is not a plain local is
+    // cloned into a hidden local first, which the same drop releases.
+    fun vec_combinator(mut self, recv: Lowered, element: String, name: String, arguments: Vec<u64>, span: ast::Span) -> Result<Lowered, String> {
+        is_fold := name == "fold"
+        mut expected_args: u64 = 1
+        when is_fold {
+            expected_args = 2
+        }
+        when arguments.len() != expected_args {
+            mut message := String("`")
+            message.append(name.clone())
+            message.append("` expects ")
+            message.append(String(expected_args))
+            when expected_args == 1 {
+                message.append(" argument but got ")
+            } else {
+                message.append(" arguments but got ")
+            }
+            message.append(String(arguments.len()))
+            return Result::Err(diagnostic("R0211", span.start, span.end, message, String("")))
+        }
+        mut lambda_arg := arguments[0]
+        when is_fold {
+            lambda_arg = arguments[1]
+        }
+        mut source := recv.clone()
+        when !source.text.starts_with("Local ") {
+            hidden := self.allocate(source.ty.clone())?
+            self.declare(Local { name: String(" combinator receiver"), slot: hidden, ty: source.ty.clone(), mutable: false })
+            cloned := self.vec_method(source.clone(), element.clone(), String("clone"), Vec(), span)?
+            self.setup.push(join(words6(String("Let"), num(hidden), source.ty.clone(), join(words3(String("Call"), cloned.text.clone(), cloned.ty.clone())), num(span.start), num(span.end))))
+            source = Lowered { text: join(words5(String("Local"), num(hidden), source.ty.clone(), num(span.start), num(span.end))), ty: source.ty.clone() }
+        }
+        index_slot := self.allocate(String("U64"))?
+        end_slot := self.allocate(String("U64"))?
+        item_slot := self.allocate(element.clone())?
+        mut acc_slot: u64 = 0
+        mut acc_ty := String("")
+        when is_fold {
+            init := self.moved_expression(arguments[0], String(""))?
+            acc_ty = init.ty.clone()
+            acc_slot = self.allocate(acc_ty.clone())?
+            self.declare(Local { name: String(" combinator accumulator"), slot: acc_slot, ty: acc_ty.clone(), mutable: false })
+            self.setup.push(join(words6(String("Let"), num(acc_slot), acc_ty.clone(), init.text.clone(), num(span.start), num(span.end))))
+        }
+        mut param_slots: Vec<u64> = Vec()
+        mut param_types: Vec<String> = Vec()
+        when is_fold {
+            param_slots.push(acc_slot)
+            param_types.push(acc_ty.clone())
+        }
+        param_slots.push(item_slot)
+        param_types.push(element.clone())
+        // The body is lowered without an expected type: the checks below report a wrong result
+        // type with their own diagnostic instead of the lowering's context error.
+        mut expected_body := String("")
+        applied := self.apply_lambda(lambda_arg, param_slots.clone(), param_types.clone(), expected_body.clone())?
+        lambda_span := self.expr_span_of(lambda_arg)
+        when name == "filter" || name == "any" || name == "all" {
+            when applied.ty != "Bool" {
+                mut message := String("the predicate of `")
+                message.append(name.clone())
+                message.append("` must return `bool`, not `")
+                shown := scalar_type_name(applied.ty.clone())
+                when shown.is_some() {
+                    message.append(shown.unwrap())
+                } else {
+                    message.append(applied.ty.clone())
+                }
+                message.push('`')
+                return Result::Err(diagnostic("R0212", lambda_span.start, lambda_span.end, message, String("")))
+            }
+        } else when is_fold {
+            when applied.ty != acc_ty {
+                return Result::Err(diagnostic("R0212", lambda_span.start, lambda_span.end, String("the body of a `fold` must return the accumulator type"), String("")))
+            }
+        } else when name == "map" {
+            when applied.statement || applied.ty.is_empty() {
+                return Result::Err(diagnostic("R0212", lambda_span.start, lambda_span.end, String("the body of a `map` must produce a value"), String("")))
+            }
+        }
+        counter := join(words5(String("Local"), num(index_slot), String("U64"), num(span.start), num(span.end)))
+        length := join(words6(String("Call"), String("Vec"), String("Len"), element.clone(), String("1"), join(words2(source.text.clone(), String("U64")))))
+        read := join(words6(String("Call"), String("Vec"), String("Index"), element.clone(), String("2"), join(words3(source.text.clone(), counter.clone(), element.clone()))))
+        item_let := join(words6(String("Let"), num(item_slot), element.clone(), read, num(lambda_span.start), num(lambda_span.end)))
+        drop_item := self.combinator_drop(item_slot, element.clone())
+        mut body_items: Vec<String> = Vec()
+        body_items.push(item_let.clone())
+        mut result_slot: u64 = 0
+        mut result_ty := String("")
+        when name == "map" {
+            result_ty = join(words2(String("Vec"), applied.ty.clone()))
+            result_slot = self.allocate(result_ty.clone())?
+            self.declare(Local { name: String(" combinator result"), slot: result_slot, ty: result_ty.clone(), mutable: false })
+            empty := join(words5(String("Call"), String("Vec"), String("New"), applied.ty.clone(), join(words2(String("0"), result_ty.clone()))))
+            self.setup.push(join(words6(String("Let"), num(result_slot), result_ty.clone(), empty, num(span.start), num(span.end))))
+            result_local := join(words5(String("Local"), num(result_slot), result_ty.clone(), num(span.start), num(span.end)))
+            push_text := join(words6(String("Vec"), String("Push"), applied.ty.clone(), String("2"), result_local, applied.text.clone()))
+            body_items.push(join(words2(String("CallStatement"), push_text)))
+        } else when name == "filter" {
+            result_ty = source.ty.clone()
+            result_slot = self.allocate(result_ty.clone())?
+            self.declare(Local { name: String(" combinator result"), slot: result_slot, ty: result_ty.clone(), mutable: false })
+            empty := join(words5(String("Call"), String("Vec"), String("New"), element.clone(), join(words2(String("0"), result_ty.clone()))))
+            self.setup.push(join(words6(String("Let"), num(result_slot), result_ty.clone(), empty, num(span.start), num(span.end))))
+            result_local := join(words5(String("Local"), num(result_slot), result_ty.clone(), num(span.start), num(span.end)))
+            moved_item := join(words3(String("Move"), num(item_slot), element.clone()))
+            push_text := join(words6(String("Vec"), String("Push"), element.clone(), String("2"), result_local, moved_item))
+            mut branch: Vec<String> = Vec()
+            branch.push(String("IfStatement"))
+            branch.push(applied.text.clone())
+            branch.push(String("1"))
+            branch.push(join(words2(String("CallStatement"), push_text)))
+            branch.push(String("1"))
+            branch.push(String("Drop 0"))
+            body_items.push(join(branch))
+        } else when is_fold {
+            body_items.push(join(words6(String("Assign"), num(acc_slot), acc_ty.clone(), applied.text.clone(), num(lambda_span.start), num(lambda_span.end))))
+        } else when name == "any" || name == "all" {
+            result_slot = self.allocate(String("Bool"))?
+            self.declare(Local { name: String(" combinator result"), slot: result_slot, ty: String("Bool"), mutable: false })
+            mut initial := String("Boolean 1")
+            when name == "any" {
+                initial = String("Boolean 0")
+            }
+            self.setup.push(join(words6(String("Let"), num(result_slot), String("Bool"), initial, num(span.start), num(span.end))))
+            mut flag_value := String("Boolean 1")
+            when name == "all" {
+                flag_value = String("Boolean 0")
+            }
+            assign_flag := join(words6(String("Assign"), num(result_slot), String("Bool"), flag_value, num(lambda_span.start), num(lambda_span.end)))
+            mut branch: Vec<String> = Vec()
+            branch.push(String("IfStatement"))
+            branch.push(applied.text.clone())
+            when name == "any" {
+                branch.push(String("3"))
+                branch.push(drop_item.clone())
+                branch.push(assign_flag.clone())
+                branch.push(String("Break"))
+                branch.push(String("1"))
+                branch.push(String("Drop 0"))
+            } else {
+                branch.push(String("1"))
+                branch.push(String("Drop 0"))
+                branch.push(String("3"))
+                branch.push(drop_item.clone())
+                branch.push(assign_flag.clone())
+                branch.push(String("Break"))
+            }
+            body_items.push(join(branch))
+        } else {
+            body_items.push(join(words2(String("CallStatement"), applied.text.clone())))
+        }
+        body_items.push(drop_item.clone())
+        mut tokens: Vec<String> = Vec()
+        tokens.push(String("For"))
+        tokens.push(num(index_slot))
+        tokens.push(num(end_slot))
+        tokens.push(String("U64"))
+        tokens.push(String("Integer 0 U64"))
+        tokens.push(length)
+        tokens.push(String("0"))
+        tokens.push(num(body_items.len()))
+        for item in body_items.clone() {
+            tokens.push(item)
+        }
+        self.setup.push(join(tokens))
+        when name == "for_each" {
+            return Result::Ok(Lowered { text: String("Integer 0 U64"), ty: String("") })
+        }
+        when is_fold {
+            return Result::Ok(Lowered { text: join(words3(String("Move"), num(acc_slot), acc_ty.clone())), ty: acc_ty.clone() })
+        }
+        when name == "any" || name == "all" {
+            return Result::Ok(Lowered { text: join(words5(String("Local"), num(result_slot), String("Bool"), num(span.start), num(span.end))), ty: String("Bool") })
+        }
+        return Result::Ok(Lowered { text: join(words3(String("Move"), num(result_slot), result_ty.clone())), ty: result_ty.clone() })
     }
 }
 
