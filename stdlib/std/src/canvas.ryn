@@ -205,22 +205,33 @@ pub struct Canvas {
     pub state: *u8,
 }
 
+fun canvas_c_lib() -> *u8 {
+    mut libc := load_library("libc.so.6")
+    when pointer_is_null(libc) {
+        libc = load_library("ucrtbase.dll")
+    }
+    when pointer_is_null(libc) {
+        libc = load_library("msvcrt.dll")
+    }
+    return libc
+}
+
 fun canvas_free_ptr(ptr: *u8) {
     when pointer_is_null(ptr) { return }
-    ucrt := load_library("ucrtbase.dll")
-    when !pointer_is_null(ucrt) {
-        fn_free := load_symbol(ucrt, "free") as extern "C" fun(*u8)
+    libc := canvas_c_lib()
+    when !pointer_is_null(libc) {
+        fn_free := load_symbol(libc, "free") as extern "C" fun(*u8)
         fn_free(ptr)
-        unload_library(ucrt)
+        unload_library(libc)
     }
 }
 
 fun canvas_alloc_zero(size: u64) -> *u8 {
-    ucrt := load_library("ucrtbase.dll")
-    when pointer_is_null(ucrt) { return 0 as *u8 }
-    fn_calloc := load_symbol(ucrt, "calloc") as extern "C" fun(u64, u64) -> *u8
+    libc := canvas_c_lib()
+    when pointer_is_null(libc) { return 0 as *u8 }
+    fn_calloc := load_symbol(libc, "calloc") as extern "C" fun(u64, u64) -> *u8
     ptr := fn_calloc(1 as u64, size)
-    unload_library(ucrt)
+    unload_library(libc)
     return ptr
 }
 
@@ -266,9 +277,95 @@ fun c_text(text: str) -> *u8 {
     return buf
 }
 
+// The X11 fallback of `Canvas::open`: the same state layout as the Win32
+// path (offsets 0..120), with the backend magic 2 at offset 128, the X11
+// library at 48, the Display at 56, the GC cache at 136 and the screen at 160.
+fun open_x11_canvas(title: str, width: i32, height: i32, scale: i32) -> Canvas {
+    mut lib := load_library("libX11.so.6")
+    when pointer_is_null(lib) {
+        lib = load_library("libX11.so")
+    }
+    when pointer_is_null(lib) {
+        return Canvas { state: 0 as *u8 }
+    }
+    open_display := load_symbol(lib, "XOpenDisplay") as extern "C" fun(*u8) -> *u8
+    dpy := open_display(0 as *u8)
+    when pointer_is_null(dpy) {
+        unload_library(lib)
+        return Canvas { state: 0 as *u8 }
+    }
+    default_screen := load_symbol(lib, "XDefaultScreen") as extern "C" fun(*u8) -> i32
+    root_window := load_symbol(lib, "XRootWindow") as extern "C" fun(*u8, i32) -> u64
+    black_pixel := load_symbol(lib, "XBlackPixel") as extern "C" fun(*u8, i32) -> u64
+    create_window := load_symbol(lib, "XCreateSimpleWindow") as extern "C" fun(*u8, u64, i32, i32, u32, u32, u32, u64, u64) -> u64
+    select_input := load_symbol(lib, "XSelectInput") as extern "C" fun(*u8, u64, i64) -> i32
+    map_window := load_symbol(lib, "XMapWindow") as extern "C" fun(*u8, u64) -> i32
+    store_name := load_symbol(lib, "XStoreName") as extern "C" fun(*u8, u64, *u8) -> i32
+
+    screen := default_screen(dpy)
+    root := root_window(dpy, screen)
+    bg := black_pixel(dpy, screen)
+    win_w := width * scale
+    win_h := height * scale
+    win := create_window(dpy, root, 100, 100, win_w as u32, win_h as u32, 1, bg, bg)
+    select_input(dpy, win, 32769)
+    map_window(dpy, win)
+    name_buf := c_text(title)
+    when !pointer_is_null(name_buf) {
+        store_name(dpy, win, name_buf)
+        canvas_free_ptr(name_buf)
+    }
+    fb := canvas_alloc_zero(((width * height) as u64) * 4)
+    zb := canvas_alloc_zero(((width * height) as u64) * 4)
+    bmi := canvas_alloc_zero(44 as u64)
+    s := canvas_alloc_zero(192 as u64)
+    when pointer_is_null(fb) || pointer_is_null(zb) || pointer_is_null(s) {
+        canvas_free_ptr(fb)
+        canvas_free_ptr(zb)
+        canvas_free_ptr(bmi)
+        canvas_free_ptr(s)
+        close_display := load_symbol(lib, "XCloseDisplay") as extern "C" fun(*u8) -> i32
+        close_display(dpy)
+        unload_library(lib)
+        return Canvas { state: 0 as *u8 }
+    }
+    c_u64(s, 0, win)
+    c_i32(s, 8, width)
+    c_i32(s, 12, height)
+    c_i32(s, 16, win_w)
+    c_i32(s, 20, win_h)
+    c_u64(s, 24, fb as u64)
+    c_u64(s, 32, bmi as u64)
+    c_u64(s, 48, lib as u64)
+    c_u64(s, 56, dpy as u64)
+    c_u64(s, 120, zb as u64)
+    c_u64(s, 128, 2)
+    c_i32(s, 160, screen)
+    return Canvas { state: s }
+}
+
 fun release_canvas(canvas: Canvas) {
     when pointer_is_null(canvas.state) { return }
     s := canvas.state
+    when c_read_u64(s, 128) == 2 {
+        lib := c_read_u64(s, 48) as *u8
+        dpy := c_read_u64(s, 56) as *u8
+        when !pointer_is_null(lib) && !pointer_is_null(dpy) {
+            gc := c_read_u64(s, 136)
+            when gc != 0 {
+                free_gc := load_symbol(lib, "XFreeGC") as extern "C" fun(*u8, u64) -> i32
+                free_gc(dpy, gc)
+            }
+            close_display := load_symbol(lib, "XCloseDisplay") as extern "C" fun(*u8) -> i32
+            close_display(dpy)
+            unload_library(lib)
+        }
+        canvas_free_ptr(c_read_u64(s, 24) as *u8)
+        canvas_free_ptr(c_read_u64(s, 120) as *u8)
+        canvas_free_ptr(c_read_u64(s, 32) as *u8)
+        canvas_free_ptr(s)
+        return
+    }
     fb := c_read_u64(s, 24) as *u8
     bmi := c_read_u64(s, 32) as *u8
     msg := c_read_u64(s, 40) as *u8
@@ -291,7 +388,10 @@ extend Canvas {
         gdi32 := load_library("gdi32.dll")
         k32 := load_library("kernel32.dll")
         when pointer_is_null(user32) || pointer_is_null(gdi32) || pointer_is_null(k32) {
-            return Canvas { state: 0 as *u8 }
+            when !pointer_is_null(user32) { unload_library(user32) }
+            when !pointer_is_null(gdi32) { unload_library(gdi32) }
+            when !pointer_is_null(k32) { unload_library(k32) }
+            return open_x11_canvas(title, width, height, scale)
         }
         get_mod := load_symbol(k32, "GetModuleHandleA") as extern "C" fun(*u8) -> *u8
         hinst := get_mod(0 as *u8)
@@ -354,7 +454,7 @@ extend Canvas {
         // state layout (128 bytes):
         // 0: hwnd, 8: width/height, 16: win_w/win_h, 24: fb, 32: bmi, 40: msg, 48: user32, 56: gdi32
         // 64: is_win, 72: peek_msg, 80: trans_msg, 88: disp_msg, 96: get_dc, 104: rel_dc, 112: stretch_di, 120: zbuffer
-        s := canvas_alloc_zero(128 as u64)
+        s := canvas_alloc_zero(192 as u64)
         c_u64(s, 0, hwnd as u64)
         c_i32(s, 8, width)
         c_i32(s, 12, height)
@@ -379,6 +479,9 @@ extend Canvas {
     pub fun is_open(self) -> bool {
         when pointer_is_null(self.state) { return false }
         s := self.state
+        when c_read_u64(s, 128) == 2 {
+            return !pointer_is_null(c_read_u64(s, 56) as *u8)
+        }
         msg := c_read_u64(s, 40) as *u8
         peek_msg := c_read_u64(s, 72) as *u8 as extern "C" fun(*u8, *u8, u32, u32, u32) -> i32
         trans_msg := c_read_u64(s, 80) as *u8 as extern "C" fun(*u8) -> i32
@@ -609,6 +712,48 @@ extend Canvas {
     pub fun present(self) {
         when pointer_is_null(self.state) { return }
         s := self.state
+        when c_read_u64(s, 128) == 2 {
+            lib := c_read_u64(s, 48) as *u8
+            dpy := c_read_u64(s, 56) as *u8
+            win_id := c_read_u64(s, 0)
+            fb := c_read_u64(s, 24) as *u8
+            wpx := c_read_i32(s, 8)
+            hpx := c_read_i32(s, 12)
+            visual_fn := load_symbol(lib, "XDefaultVisual") as extern "C" fun(*u8, i32) -> *u8
+            depth_fn := load_symbol(lib, "XDefaultDepth") as extern "C" fun(*u8, i32) -> i32
+            create_image := load_symbol(lib, "XCreateImage") as extern "C" fun(*u8, *u8, i32, i32, i32, *u8, u32, u32, i32, i32) -> *u8
+            put_image := load_symbol(lib, "XPutImage") as extern "C" fun(*u8, u64, u64, *u8, i32, i32, i32, i32, u32, u32) -> i32
+            destroy_image := load_symbol(lib, "XDestroyImage") as extern "C" fun(*u8) -> i32
+            flush := load_symbol(lib, "XFlush") as extern "C" fun(*u8) -> i32
+            screen := c_read_i32(s, 160)
+            visual := visual_fn(dpy, screen)
+            depth := depth_fn(dpy, screen)
+            // XDestroyImage frees the image data, so hand it a heap copy.
+            copy := canvas_alloc_zero(((wpx as u64) * (hpx as u64)) * 4)
+            when !pointer_is_null(copy) {
+                mut ci: u64 = 0
+                total := (wpx as u64) * (hpx as u64)
+                while ci < total {
+                    c_u32(copy, ci * 4, c_read_i32(fb, ci * 4) as u32)
+                    ci += 1
+                }
+                image := create_image(dpy, visual, depth, 2, 0, copy, wpx as u32, hpx as u32, 32, 0)
+                when !pointer_is_null(image) {
+                    mut gc := c_read_u64(s, 136)
+                    when gc == 0 {
+                        create_gc := load_symbol(lib, "XCreateGC") as extern "C" fun(*u8, u64, u64, *u8) -> u64
+                        gc = create_gc(dpy, win_id, 0, 0 as *u8)
+                        c_u64(s, 136, gc)
+                    }
+                    put_image(dpy, win_id, gc, image, 0, 0, 0, 0, wpx as u32, hpx as u32)
+                    destroy_image(image)
+                    flush(dpy)
+                } else {
+                    canvas_free_ptr(copy)
+                }
+            }
+            return
+        }
         hwnd := c_read_u64(s, 0) as *u8
         w := c_read_i32(s, 8)
         h := c_read_i32(s, 12)

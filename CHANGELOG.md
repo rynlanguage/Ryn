@@ -4,6 +4,25 @@ All notable changes to Ryn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses a `0.x` version
 sequence: minor releases may change language details while the compiler is pre-1.0.
 
+## [Unreleased]
+
+### Added
+
+- `std::window` (`stdlib/std/src/window.ryn`): one window API on Linux (X11) and
+  Windows (Win32) — `open`, `is_open`, `closed`, `key_pressed`, `wait_key`,
+  `poll_event` (chars, wheel, resizes, destroy), `present_pixels`, `mouse_pos`,
+  `mouse_buttons`, `keys_snapshot`, `has_focus`, `set_size`, `maximize_window`
+  and `close`. `open` tries X11 then Win32 and never panics: with neither
+  backend available the window reports closed and every operation is a no-op.
+  This is the same program in a dozen lines instead of hand-written FFI:
+  `mut win := window::open("Ryn", 1280, 720)` then `win.wait_key()`.
+- `std::canvas` gained the matching X11 backend behind the existing API
+  (`Canvas::open` falls back to X11 when Win32 is unavailable; `present`,
+  `is_open` and release branch on the backend), so canvas programs build and
+  run unchanged on both systems. `present_pixels` buffers must be heap
+  buffers in natural order (`XDestroyImage` frees the image data, and Ryn
+  arrays keep their elements in reverse raw layout).
+
 ## [0.1.22] — 2026-12-13 — Vec combinators, local closures, lazy iterators
 
 ### Added

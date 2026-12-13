@@ -164,8 +164,8 @@ The full language surface, including known limits, is documented in
 ## Standard library
 
 `std::io`, `std::fs`, `std::path`, `std::env`, `std::math`, `std::option`, `std::result`,
-`std::process`, `std::thread`, `std::time`, `std::system`, `std::net`, `std::keyboard` and
-`std::arena`. The sources live in [`stdlib/std/src`](stdlib/std/src) and compile with the native
+`std::process`, `std::thread`, `std::time`, `std::system`, `std::net`, `std::keyboard`,
+`std::window` (the same window/input API on X11 and Win32) and `std::arena`. The sources live in [`stdlib/std/src`](stdlib/std/src) and compile with the native
 compiler.
 
 ## Documentation

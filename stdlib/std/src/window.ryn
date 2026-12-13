@@ -1,0 +1,899 @@
+// A minimal window for Linux (X11) and Windows (Win32), with the same API
+// and the same variables on both: open, look for keys, present pixels, close.
+//
+// ```ryn
+// use std::window
+//
+// fun main() -> i32 {
+//     mut win := window::open("Ryn", 1280, 720)
+//     when !win.is_open() {
+//         echo "no window (libX11.so.6 or an X server is missing)"
+//         return 1
+//     }
+//     win.wait_key()
+//     return 0
+// }
+// ```
+//
+// `open` tries X11 (`libX11.so.6`) first, then Win32 (`user32.dll`), so the
+// same program builds and runs on either. It never panics: when neither
+// backend is available the returned window is not open (`is_open()` is
+// false, `closed()` is true) and every other operation is a no-op.
+// Dropping a window closes it and unloads its libraries.
+
+type XOpenDisplayFn = extern "C" fun(*u8) -> *u8
+type XDefaultScreenFn = extern "C" fun(*u8) -> i32
+type XRootWindowFn = extern "C" fun(*u8, i32) -> u64
+type XBlackPixelFn = extern "C" fun(*u8, i32) -> u64
+type XCreateSimpleWindowFn = extern "C" fun(*u8, u64, i32, i32, u32, u32, u32, u64, u64) -> u64
+type XStoreNameFn = extern "C" fun(*u8, u64, *u8) -> i32
+type XSelectInputFn = extern "C" fun(*u8, u64, i64) -> i32
+type XDestroyWindowFn = extern "C" fun(*u8, u64) -> i32
+type XMapWindowFn = extern "C" fun(*u8, u64) -> i32
+type XPendingFn = extern "C" fun(*u8) -> i32
+type XNextEventFn = extern "C" fun(*u8, *u8) -> i32
+type XCloseDisplayFn = extern "C" fun(*u8) -> i32
+type XResizeWindowFn = extern "C" fun(*u8, u64, u32, u32) -> i32
+type XFlushFn = extern "C" fun(*u8) -> i32
+type XDefaultVisualFn = extern "C" fun(*u8, i32) -> *u8
+type XDefaultDepthFn = extern "C" fun(*u8, i32) -> i32
+type XCreateImageFn = extern "C" fun(*u8, *u8, i32, i32, i32, *u8, u32, u32, i32, i32) -> *u8
+type XPutImageFn = extern "C" fun(*u8, u64, u64, *u8, i32, i32, i32, i32, u32, u32) -> i32
+type XDestroyImageFn = extern "C" fun(*u8) -> i32
+type XCreateGcFn = extern "C" fun(*u8, u64, u64, *u8) -> u64
+type XFreeGcFn = extern "C" fun(*u8, u64) -> i32
+type XQueryPointerFn = extern "C" fun(*u8, u64, *u64, *u64, *i32, *i32, *i32, *i32, *u32) -> i32
+type XGetInputFocusFn = extern "C" fun(*u8, *u64, *i32) -> i32
+type XQueryKeymapFn = extern "C" fun(*u8, *u8) -> i32
+type XDisplayKeycodesFn = extern "C" fun(*u8, *u32, *u32) -> i32
+type XGetKeyboardMappingFn = extern "C" fun(*u8, u32, i32, *i32) -> *u8
+type XFreeFn = extern "C" fun(*u8) -> i32
+type XLookupStringFn = extern "C" fun(*u8, *u8, i32, *u32, *i32) -> i32
+type XInternAtomFn = extern "C" fun(*u8, *u8, i32) -> u64
+type XDefaultRootWindowFn = extern "C" fun(*u8) -> u64
+type XSendEventFn = extern "C" fun(*u8, u64, i32, i64, *u8) -> i32
+
+type WRegisterClassFn = extern "C" fun(*u8) -> u16
+type WCreateWindowFn = extern "C" fun(u32, *u8, *u8, u32, i32, i32, i32, i32, *u8, *u8, *u8, *u8) -> *u8
+type WShowWindowFn = extern "C" fun(*u8, i32) -> i32
+type WDestroyWindowFn = extern "C" fun(*u8) -> i32
+type WGetDcFn = extern "C" fun(*u8) -> *u8
+type WReleaseDcFn = extern "C" fun(*u8, *u8) -> i32
+type WStretchDiBitsFn = extern "C" fun(*u8, i32, i32, i32, i32, i32, i32, i32, i32, *u8, *u8, u32, u32) -> i32
+type WSetWindowPosFn = extern "C" fun(*u8, *u8, i32, i32, i32, i32, u32) -> i32
+type WGetCursorPosFn = extern "C" fun(*u8) -> i32
+type WScreenToClientFn = extern "C" fun(*u8, *u8) -> i32
+type WGetForegroundWindowFn = extern "C" fun() -> *u8
+type WGetAsyncKeyStateFn = extern "C" fun(i32) -> i16
+type WPeekMessageFn = extern "C" fun(*u8, *u8, u32, u32, u32) -> i32
+type WGetMessageFn = extern "C" fun(*u8, *u8, u32, u32) -> i32
+type WTranslateMessageFn = extern "C" fun(*u8) -> i32
+type WDispatchMessageFn = extern "C" fun(*u8) -> i64
+
+#[repr(C)]
+struct XEvent {
+    type_id: i32,
+    pad: [u64; 31],
+}
+
+#[repr(C)]
+struct KeyVec {
+    bytes: [u8; 32],
+}
+
+#[repr(C)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+struct BmpInfo {
+    size: u32,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bit_count: u16,
+    compression: u32,
+    size_image: u32,
+    x_pels: i32,
+    y_pels: i32,
+    clr_used: u32,
+    clr_important: u32,
+}
+
+const EVENT_KEY_PRESS: i32 = 2
+const EVENT_DESTROY_NOTIFY: i32 = 17
+const EVENT_CONFIGURE_NOTIFY: i32 = 22
+const EVENT_CLIENT_MESSAGE: i32 = 33
+
+#[drop(release_window)]
+pub struct Window {
+    dpy: *u8,
+    lib: *u8,
+    win: u64,
+    done: u64,
+    backend: u64,
+    lib2: *u8,
+    gc: u64,
+    keymap: *u8,
+    msg: *u8,
+    screen: i64,
+    pub width: u32,
+    pub height: u32,
+    pub last_char: u32,
+    pub last_wheel: i32,
+}
+
+fun window_c_lib() -> *u8 {
+    mut libc := load_library("libc.so.6")
+    when pointer_is_null(libc) {
+        libc = load_library("ucrtbase.dll")
+    }
+    when pointer_is_null(libc) {
+        libc = load_library("msvcrt.dll")
+    }
+    return libc
+}
+
+fun window_alloc_zero(size: u64) -> *u8 {
+    libc := window_c_lib()
+    when pointer_is_null(libc) { return 0 as *u8 }
+    fn_calloc := load_symbol(libc, "calloc") as extern "C" fun(u64, u64) -> *u8
+    ptr := fn_calloc(1 as u64, size)
+    unload_library(libc)
+    return ptr
+}
+
+fun window_free_ptr(ptr: *u8) {
+    when pointer_is_null(ptr) { return }
+    libc := window_c_lib()
+    when pointer_is_null(libc) { return }
+    fn_free := load_symbol(libc, "free") as extern "C" fun(*u8)
+    fn_free(ptr)
+    unload_library(libc)
+}
+
+fun window_text(text: str) -> *u8 {
+    buf := window_alloc_zero(text.len() + 1)
+    when pointer_is_null(buf) { return buf }
+    mut i: u64 = 0
+    while i < text.len() {
+        slot := (buf as u64 + i) as *u8
+        *slot = text.byte_at(i)
+        i += 1
+    }
+    return buf
+}
+
+fun w_u32(p: *u8, off: u64, v: u32) {
+    slot := (p as u64 + off) as *u32
+    *slot = v
+}
+
+fun w_u64(p: *u8, off: u64, v: u64) {
+    slot := (p as u64 + off) as *u64
+    *slot = v
+}
+
+fun r_u32(p: *u8, off: u64) -> u32 {
+    slot := (p as u64 + off) as *u32
+    return *slot
+}
+
+fun r_i32(p: *u8, off: u64) -> i32 {
+    slot := (p as u64 + off) as *i32
+    return *slot
+}
+
+fun r_u64(p: *u8, off: u64) -> u64 {
+    slot := (p as u64 + off) as *u64
+    return *slot
+}
+
+fun closed_window(width: u32, height: u32) -> Window {
+    return Window {
+        dpy: 0 as *u8, lib: 0 as *u8, win: 0, done: 1, backend: 0, lib2: 0 as *u8,
+        gc: 0, keymap: 0 as *u8, msg: 0 as *u8, screen: 0,
+        width: width, height: height, last_char: 0, last_wheel: 0,
+    }
+}
+
+fun release_window(window: Window) {
+    // done == 2 means close() already released everything.
+    when window.done == 2 { return }
+    window_free_ptr(window.keymap)
+    window_free_ptr(window.msg)
+    when window.backend == 2 {
+        when !pointer_is_null(window.lib) {
+            destroy_window := load_symbol(window.lib, "DestroyWindow") as WDestroyWindowFn
+            destroy_window(window.win as *u8)
+            unload_library(window.lib)
+        }
+        when !pointer_is_null(window.lib2) {
+            unload_library(window.lib2)
+        }
+        return
+    }
+    when pointer_is_null(window.dpy) { return }
+    when !pointer_is_null(window.lib) {
+        when window.gc != 0 {
+            free_gc := load_symbol(window.lib, "XFreeGC") as XFreeGcFn
+            free_gc(window.dpy, window.gc)
+        }
+        close_display := load_symbol(window.lib, "XCloseDisplay") as XCloseDisplayFn
+        close_display(window.dpy)
+        unload_library(window.lib)
+    }
+}
+
+fun open_x11(title: str, width: u32, height: u32) -> Window {
+    mut lib := load_library("libX11.so.6")
+    when pointer_is_null(lib) {
+        lib = load_library("libX11.so")
+    }
+    when pointer_is_null(lib) {
+        return closed_window(width, height)
+    }
+    open_display := load_symbol(lib, "XOpenDisplay") as XOpenDisplayFn
+    dpy := open_display(0 as *u8)
+    when pointer_is_null(dpy) {
+        unload_library(lib)
+        return closed_window(width, height)
+    }
+    default_screen := load_symbol(lib, "XDefaultScreen") as XDefaultScreenFn
+    root_window := load_symbol(lib, "XRootWindow") as XRootWindowFn
+    black_pixel := load_symbol(lib, "XBlackPixel") as XBlackPixelFn
+    create_window := load_symbol(lib, "XCreateSimpleWindow") as XCreateSimpleWindowFn
+    select_input := load_symbol(lib, "XSelectInput") as XSelectInputFn
+    map_window := load_symbol(lib, "XMapWindow") as XMapWindowFn
+    store_name := load_symbol(lib, "XStoreName") as XStoreNameFn
+
+    screen := default_screen(dpy)
+    root := root_window(dpy, screen)
+    bg := black_pixel(dpy, screen)
+    win := create_window(dpy, root, 100, 100, width, height, 1, bg, bg)
+    // KeyPressMask (1) | ExposureMask (32768) | ButtonPressMask (4) |
+    // StructureNotifyMask (131072, for ConfigureNotify) | SubstructureNotifyMask (524288)
+    select_input(dpy, win, 655365)
+    map_window(dpy, win)
+
+    name_buf := window_text(title)
+    when !pointer_is_null(name_buf) {
+        store_name(dpy, win, name_buf)
+        window_free_ptr(name_buf)
+    }
+    return Window {
+        dpy: dpy, lib: lib, win: win, done: 0, backend: 1, lib2: 0 as *u8,
+        gc: 0, keymap: 0 as *u8, msg: 0 as *u8, screen: screen as i64,
+        width: width, height: height, last_char: 0, last_wheel: 0,
+    }
+}
+
+fun open_win32(title: str, width: u32, height: u32) -> Window {
+    user32 := load_library("user32.dll")
+    gdi32 := load_library("gdi32.dll")
+    k32 := load_library("kernel32.dll")
+    when pointer_is_null(user32) || pointer_is_null(gdi32) || pointer_is_null(k32) {
+        when !pointer_is_null(user32) { unload_library(user32) }
+        when !pointer_is_null(gdi32) { unload_library(gdi32) }
+        when !pointer_is_null(k32) { unload_library(k32) }
+        return closed_window(width, height)
+    }
+    get_mod := load_symbol(k32, "GetModuleHandleA") as extern "C" fun(*u8) -> *u8
+    hinst := get_mod(0 as *u8)
+    unload_library(k32)
+
+    reg_class := load_symbol(user32, "RegisterClassExA") as WRegisterClassFn
+    create_win := load_symbol(user32, "CreateWindowExA") as WCreateWindowFn
+    def_proc := load_symbol(user32, "DefWindowProcA")
+    load_cursor := load_symbol(user32, "LoadCursorA") as extern "C" fun(*u8, *u8) -> *u8
+    show_win := load_symbol(user32, "ShowWindow") as WShowWindowFn
+
+    cls_name := window_text("RynWindowClass")
+    win_title := window_text(title)
+    wc := window_alloc_zero(80)
+    when pointer_is_null(wc) || pointer_is_null(cls_name) || pointer_is_null(win_title) {
+        window_free_ptr(wc)
+        window_free_ptr(cls_name)
+        window_free_ptr(win_title)
+        unload_library(user32)
+        unload_library(gdi32)
+        return closed_window(width, height)
+    }
+    w_u32(wc, 0, 80 as u32)
+    w_u32(wc, 4, 3 as u32)
+    w_u64(wc, 8, def_proc as u64)
+    w_u64(wc, 24, hinst as u64)
+    w_u64(wc, 40, load_cursor(0 as *u8, 32512 as u64 as *u8) as u64)
+    w_u64(wc, 64, cls_name as u64)
+    reg_class(wc)
+
+    hwnd := create_win(
+        0 as u32,
+        cls_name,
+        win_title,
+        282001408 as u32,
+        100,
+        100,
+        (width as i32) + 16,
+        (height as i32) + 39,
+        0 as *u8,
+        0 as *u8,
+        hinst,
+        0 as *u8
+    )
+    window_free_ptr(wc)
+    window_free_ptr(cls_name)
+    window_free_ptr(win_title)
+    when pointer_is_null(hwnd) {
+        unload_library(user32)
+        unload_library(gdi32)
+        return closed_window(width, height)
+    }
+    show_win(hwnd, 5)
+    return Window {
+        dpy: 0 as *u8, lib: user32, win: hwnd as u64, done: 0, backend: 2, lib2: gdi32,
+        gc: 0, keymap: 0 as *u8, msg: 0 as *u8, screen: 0,
+        width: width, height: height, last_char: 0, last_wheel: 0,
+    }
+}
+
+pub fun open(title: str, width: u32, height: u32) -> Window {
+    x11 := open_x11(title, width, height)
+    when x11.done == 0 {
+        return x11
+    }
+    return open_win32(title, width, height)
+}
+
+// The X11 keysym -> Win32 virtual-key code for the common keys (0 = unmapped).
+fun keysym_to_vk(sym: u32) -> u32 {
+    when sym >= 97 && sym <= 122 {
+        return sym - 32
+    } else when sym >= 65 && sym <= 90 {
+        return sym
+    } else when sym >= 48 && sym <= 57 {
+        return sym
+    } else when sym >= 0xffbe && sym <= 0xffc9 {
+        return 112 + (sym - 0xffbe)
+    } else when sym >= 0xffb0 && sym <= 0xffb9 {
+        return 96 + (sym - 0xffb0)
+    }
+    when sym == 32 { return 32 }
+    when sym == 0xff1b { return 27 }
+    when sym == 0xff0d { return 13 }
+    when sym == 0xff08 { return 8 }
+    when sym == 0xff09 { return 9 }
+    when sym == 0xffe1 || sym == 0xffe2 { return 16 }
+    when sym == 0xffe3 || sym == 0xffe4 { return 17 }
+    when sym == 0xffe9 || sym == 0xffea { return 18 }
+    when sym == 0xff51 { return 37 }
+    when sym == 0xff52 { return 38 }
+    when sym == 0xff53 { return 39 }
+    when sym == 0xff54 { return 40 }
+    when sym == 0xff50 { return 36 }
+    when sym == 0xff57 { return 35 }
+    when sym == 0xff55 { return 33 }
+    when sym == 0xff56 { return 34 }
+    when sym == 0xffff { return 46 }
+    when sym == 0xff63 { return 45 }
+    when sym == 0xffe5 { return 20 }
+    when sym == 0xff7f { return 144 }
+    when sym == 0xff14 { return 145 }
+    when sym == 0x2d { return 189 }
+    when sym == 0x3d { return 187 }
+    when sym == 0x5b { return 219 }
+    when sym == 0x5d { return 221 }
+    when sym == 0x3b { return 186 }
+    when sym == 0x27 { return 222 }
+    when sym == 0x60 { return 192 }
+    when sym == 0x2c { return 188 }
+    when sym == 0x2e { return 190 }
+    when sym == 0x2f { return 191 }
+    when sym == 0x5c { return 220 }
+    return 0
+}
+
+extend Window {
+    fun ensure_keymap(mut self) {
+        when !pointer_is_null(self.keymap) || self.backend != 1 {
+            return
+        }
+        buf := window_alloc_zero(256 * 4)
+        when pointer_is_null(buf) {
+            return
+        }
+        self.keymap = buf
+        display_keycodes := load_symbol(self.lib, "XDisplayKeycodes") as XDisplayKeycodesFn
+        mut min_kc: u32 = 0
+        mut max_kc: u32 = 0
+        _ := display_keycodes(self.dpy, &raw mut min_kc, &raw mut max_kc)
+        get_mapping := load_symbol(self.lib, "XGetKeyboardMapping") as XGetKeyboardMappingFn
+        mut per: i32 = 0
+        keysyms := get_mapping(self.dpy, min_kc, (max_kc - min_kc + 1) as i32, &raw mut per)
+        when pointer_is_null(keysyms) || per <= 0 {
+            return
+        }
+        mut kc := min_kc
+        while kc <= max_kc {
+            sym := r_u32(keysyms, (((kc - min_kc) * (per as u32)) * 4) as u64)
+            vk := keysym_to_vk(sym)
+            when vk != 0 {
+                w_u32(buf, (kc as u64) * 4, vk)
+            }
+            kc += 1
+        }
+        free_fn := load_symbol(self.lib, "XFree") as XFreeFn
+        _ := free_fn(keysyms)
+    }
+
+    // True when the window is connected and not closed yet.
+    pub fun is_open(self) -> bool => self.backend != 0 && self.done == 0
+
+    // One pending event, consumed: 0 = none, 1 = key press (`last_char` set),
+    // 2 = wheel (`last_wheel` set to +1/-1 per notch), 3 = resized (`width`/
+    // `height` updated), 4 = destroyed (stays 4 afterwards), 5 = other.
+    pub fun poll_event(mut self) -> u32 {
+        when self.done != 0 {
+            return 4
+        }
+        when self.backend == 2 {
+            return self.poll_event_win32()
+        }
+        when self.backend != 1 {
+            return 4
+        }
+        pending := load_symbol(self.lib, "XPending") as XPendingFn
+        when pending(self.dpy) <= 0 {
+            return 0
+        }
+        next_event := load_symbol(self.lib, "XNextEvent") as XNextEventFn
+        mut ev := XEvent { type_id: 0, pad: [0; 31] }
+        ev_ptr := &raw mut ev
+        next_event(self.dpy, ev_ptr as *u8)
+        when ev.type_id == EVENT_KEY_PRESS {
+            lookup := load_symbol(self.lib, "XLookupString") as XLookupStringFn
+            mut kbuf := KeyVec { bytes: [0; 32] }
+            kptr := &raw mut kbuf
+            mut keysym: u32 = 0
+            mut status: i32 = 0
+            count := lookup(ev_ptr as *u8, kptr as *u8, 32, &raw mut keysym, &raw mut status)
+            mut ch: u32 = 0
+            when keysym >= 0x01000000 && keysym < 0x02000000 {
+                ch = keysym - 0x01000000
+            } else when keysym < 128 {
+                ch = keysym
+            } else when count > 0 {
+                ch = kbuf.bytes[0] as u32
+            }
+            self.last_char = ch
+            return 1
+        } else when ev.type_id == 4 || ev.type_id == 5 {
+            button := r_u32(ev_ptr as *u8, 84)
+            when ev.type_id == 4 && button == 4 {
+                self.last_wheel = 1
+                return 2
+            } else when ev.type_id == 4 && button == 5 {
+                self.last_wheel = 0 - 1
+                return 2
+            }
+            return 5
+        } else when ev.type_id == EVENT_CONFIGURE_NOTIFY {
+            self.width = r_i32(ev_ptr as *u8, 48) as u32
+            self.height = r_i32(ev_ptr as *u8, 52) as u32
+            return 3
+        } else when ev.type_id == EVENT_DESTROY_NOTIFY || ev.type_id == EVENT_CLIENT_MESSAGE {
+            self.done = 1
+            return 4
+        }
+        return 5
+    }
+
+    fun poll_event_win32(mut self) -> u32 {
+        when pointer_is_null(self.msg) {
+            self.msg = window_alloc_zero(48)
+            when pointer_is_null(self.msg) {
+                return 0
+            }
+        }
+        peek_msg := load_symbol(self.lib, "PeekMessageA") as WPeekMessageFn
+        when peek_msg(self.msg, self.win as *u8, 0 as u32, 0 as u32, 1 as u32) == 0 {
+            return 0
+        }
+        trans_msg := load_symbol(self.lib, "TranslateMessage") as WTranslateMessageFn
+        disp_msg := load_symbol(self.lib, "DispatchMessageA") as WDispatchMessageFn
+        _ := trans_msg(self.msg)
+        id := r_u32(self.msg, 8)
+        wp := r_u64(self.msg, 16)
+        lp := r_u64(self.msg, 24)
+        _ := disp_msg(self.msg)
+        when id == 258 {
+            self.last_char = (wp & 255) as u32
+            return 1
+        } else when id == 522 {
+            raw_delta := ((wp >> 16) & 65535) as i32
+            mut delta := raw_delta
+            when delta >= 32768 { delta -= 65536 }
+            when delta > 0 {
+                self.last_wheel = 1
+            } else when delta < 0 {
+                self.last_wheel = 0 - 1
+            }
+            return 2
+        } else when id == 5 {
+            self.width = (lp & 65535) as u32
+            self.height = ((lp >> 16) & 65535) as u32
+            return 3
+        } else when id == 2 || id == 16 {
+            self.done = 1
+            return 4
+        }
+        return 5
+    }
+
+    // Drains the pending events; true once the window went away, and stays true.
+    pub fun closed(mut self) -> bool {
+        when !self.is_open() {
+            return true
+        }
+        while true {
+            kind := self.poll_event()
+            when kind == 0 {
+                return self.done != 0
+            } else when kind == 4 {
+                return true
+            }
+        }
+        return true
+    }
+
+    // Drains the pending events; true when a key was pressed since the last call.
+    pub fun key_pressed(mut self) -> bool {
+        when !self.is_open() {
+            return false
+        }
+        mut pressed: bool = false
+        while true {
+            kind := self.poll_event()
+            when kind == 0 {
+                return pressed
+            } else when kind == 1 {
+                pressed = true
+            } else when kind == 4 {
+                return pressed
+            }
+        }
+        return pressed
+    }
+
+    // Blocks until a key is pressed (true) or the window is destroyed (false).
+    pub fun wait_key(mut self) -> bool {
+        when !self.is_open() {
+            return false
+        }
+        when self.backend == 2 {
+            return self.wait_key_win32()
+        }
+        next_event := load_symbol(self.lib, "XNextEvent") as XNextEventFn
+        mut ev := XEvent { type_id: 0, pad: [0; 31] }
+        ev_ptr := &raw mut ev
+        while true {
+            next_event(self.dpy, ev_ptr as *u8)
+            when ev.type_id == EVENT_KEY_PRESS {
+                return true
+            } else when ev.type_id == EVENT_DESTROY_NOTIFY || ev.type_id == EVENT_CLIENT_MESSAGE {
+                self.done = 1
+                return false
+            } else when ev.type_id == EVENT_CONFIGURE_NOTIFY {
+                self.width = r_i32(ev_ptr as *u8, 48) as u32
+                self.height = r_i32(ev_ptr as *u8, 52) as u32
+            }
+        }
+        return false
+    }
+
+    fun wait_key_win32(mut self) -> bool {
+        get_msg := load_symbol(self.lib, "GetMessageA") as WGetMessageFn
+        trans_msg := load_symbol(self.lib, "TranslateMessage") as WTranslateMessageFn
+        disp_msg := load_symbol(self.lib, "DispatchMessageA") as WDispatchMessageFn
+        when pointer_is_null(self.msg) {
+            self.msg = window_alloc_zero(48)
+            when pointer_is_null(self.msg) {
+                return false
+            }
+        }
+        while get_msg(self.msg, self.win as *u8, 0 as u32, 0 as u32) > 0 {
+            id := r_u32(self.msg, 8)
+            when id == 256 {
+                return true
+            } else when id == 2 || id == 16 {
+                self.done = 1
+                return false
+            } else when id == 5 {
+                lp := r_u64(self.msg, 24)
+                self.width = (lp & 65535) as u32
+                self.height = ((lp >> 16) & 65535) as u32
+            }
+            _ := trans_msg(self.msg)
+            _ := disp_msg(self.msg)
+        }
+        self.done = 1
+        return false
+    }
+
+    // Sets the client size (the frame size on Win32, without borders).
+    pub fun set_size(mut self, width: u32, height: u32) {
+        when self.done != 0 {
+            return
+        }
+        when self.backend == 2 {
+            set_pos := load_symbol(self.lib, "SetWindowPos") as WSetWindowPosFn
+            _ := set_pos(self.win as *u8, 0 as *u8, 0, 0, (width as i32) + 16, (height as i32) + 39, 6 as u32)
+        } else when self.backend == 1 {
+            resize := load_symbol(self.lib, "XResizeWindow") as XResizeWindowFn
+            resize(self.dpy, self.win, width, height)
+            flush := load_symbol(self.lib, "XFlush") as XFlushFn
+            flush(self.dpy)
+        }
+        self.width = width
+        self.height = height
+    }
+
+    pub fun maximize_window(mut self) {
+        when self.done != 0 {
+            return
+        }
+        when self.backend == 2 {
+            show_win := load_symbol(self.lib, "ShowWindow") as WShowWindowFn
+            _ := show_win(self.win as *u8, 3)
+        } else when self.backend == 1 {
+            intern := load_symbol(self.lib, "XInternAtom") as XInternAtomFn
+            root_window := load_symbol(self.lib, "XDefaultRootWindow") as XDefaultRootWindowFn
+            send_event := load_symbol(self.lib, "XSendEvent") as XSendEventFn
+            flush := load_symbol(self.lib, "XFlush") as XFlushFn
+            state_atom := intern(self.dpy, window_text("_NET_WM_STATE") as *u8, 0)
+            vert_atom := intern(self.dpy, window_text("_NET_WM_STATE_MAXIMIZED_VERT") as *u8, 0)
+            horz_atom := intern(self.dpy, window_text("_NET_WM_STATE_MAXIMIZED_HORZ") as *u8, 0)
+            ev := window_alloc_zero(256)
+            when !pointer_is_null(ev) {
+                w_u32(ev, 0, 33 as u32)
+                w_u64(ev, 24, self.dpy as u64)
+                w_u64(ev, 32, self.win)
+                w_u64(ev, 40, state_atom)
+                w_u32(ev, 48, 32 as u32)
+                w_u64(ev, 56, 1)
+                w_u64(ev, 64, vert_atom)
+                w_u64(ev, 72, horz_atom)
+                root := root_window(self.dpy)
+                _ := send_event(self.dpy, root, 0, 524288, ev)
+                flush(self.dpy)
+                window_free_ptr(ev)
+            }
+        }
+    }
+
+    // The native window handle: the X11 Window id on X11, the HWND on Win32.
+    pub fun native_handle(self) -> *u8 => self.win as *u8
+
+    pub fun has_focus(self) -> bool {
+        when self.done != 0 {
+            return false
+        }
+        when self.backend == 2 {
+            get_fg := load_symbol(self.lib, "GetForegroundWindow") as WGetForegroundWindowFn
+            return get_fg() == (self.win as *u8)
+        } else when self.backend == 1 {
+            get_focus := load_symbol(self.lib, "XGetInputFocus") as XGetInputFocusFn
+            mut focus: u64 = 0
+            mut revert: i32 = 0
+            _ := get_focus(self.dpy, &raw mut focus, &raw mut revert)
+            return focus == self.win
+        }
+        return false
+    }
+
+    // The pointer position relative to the window's client area.
+    pub fun mouse_pos(self, out_x: &mut i32, out_y: &mut i32) {
+        *out_x = 0
+        *out_y = 0
+        when self.done != 0 {
+            return
+        }
+        when self.backend == 2 {
+            get_cursor := load_symbol(self.lib, "GetCursorPos") as WGetCursorPosFn
+            to_client := load_symbol(self.lib, "ScreenToClient") as WScreenToClientFn
+            mut pt := Point { x: 0, y: 0 }
+            pt_ptr := &raw mut pt
+            _ := get_cursor(pt_ptr as *u8)
+            _ := to_client(self.win as *u8, pt_ptr as *u8)
+            *out_x = pt.x
+            *out_y = pt.y
+        } else when self.backend == 1 {
+            query := load_symbol(self.lib, "XQueryPointer") as XQueryPointerFn
+            mut root_w: u64 = 0
+            mut child_w: u64 = 0
+            mut root_x: i32 = 0
+            mut root_y: i32 = 0
+            mut x: i32 = 0
+            mut y: i32 = 0
+            mut mask: u32 = 0
+            _ := query(self.dpy, self.win, &raw mut root_w, &raw mut child_w, &raw mut root_x, &raw mut root_y, &raw mut x, &raw mut y, &raw mut mask)
+            *out_x = x
+            *out_y = y
+        }
+    }
+
+    // Mouse buttons held: bit 0 left, bit 1 right, bit 2 middle.
+    pub fun mouse_buttons(self) -> u32 {
+        when self.done != 0 {
+            return 0
+        }
+        when self.backend == 2 {
+            get_key := load_symbol(self.lib, "GetAsyncKeyState") as WGetAsyncKeyStateFn
+            mut buttons: u32 = 0
+            when (get_key(1) as i32 & 32768) != 0 { buttons |= 1 as u32 }
+            when (get_key(2) as i32 & 32768) != 0 { buttons |= 2 as u32 }
+            when (get_key(4) as i32 & 32768) != 0 { buttons |= 4 as u32 }
+            return buttons
+        } else when self.backend == 1 {
+            query := load_symbol(self.lib, "XQueryPointer") as XQueryPointerFn
+            mut root_w: u64 = 0
+            mut child_w: u64 = 0
+            mut root_x: i32 = 0
+            mut root_y: i32 = 0
+            mut x: i32 = 0
+            mut y: i32 = 0
+            mut mask: u32 = 0
+            _ := query(self.dpy, self.win, &raw mut root_w, &raw mut child_w, &raw mut root_x, &raw mut root_y, &raw mut x, &raw mut y, &raw mut mask)
+            mut buttons: u32 = 0
+            when (mask & 256) != 0 { buttons |= 1 as u32 }
+            when (mask & 512) != 0 { buttons |= 2 as u32 }
+            when (mask & 1024) != 0 { buttons |= 4 as u32 }
+            return buttons
+        }
+        return 0
+    }
+
+    // The held state of virtual keys 0..255 (Win32 codes on both backends).
+    pub fun keys_snapshot(mut self) -> Vec<bool> {
+        mut out: Vec<bool> = Vec()
+        repeat 256 {
+            out.push(false)
+        }
+        when self.done != 0 {
+            return out
+        }
+        when self.backend == 2 {
+            get_key := load_symbol(self.lib, "GetAsyncKeyState") as WGetAsyncKeyStateFn
+            mut vk: i32 = 0
+            while vk < 256 {
+                when (get_key(vk) as i32 & 32768) != 0 {
+                    out.set(vk as u64, true)
+                }
+                vk += 1
+            }
+        } else when self.backend == 1 {
+            self.ensure_keymap()
+            when pointer_is_null(self.keymap) {
+                return out
+            }
+            query_map := load_symbol(self.lib, "XQueryKeymap") as XQueryKeymapFn
+            mut vec := KeyVec { bytes: [0; 32] }
+            vec_ptr := &raw mut vec
+            _ := query_map(self.dpy, vec_ptr as *u8)
+            mut kc: u64 = 0
+            while kc < 256 {
+                vk := r_u32(self.keymap, kc * 4)
+                when vk != 0 && vk < 256 {
+                    word_base := ((kc / 8) / 4) * 4
+                    word := r_u32(vec_ptr as *u8, word_base)
+                    shift := (((kc / 8) - word_base) * 8) as u32
+                    byte_v := ((word >> shift) & 255) as u64
+                    when ((byte_v >> ((kc % 8) as u32)) & (1 as u64)) == (1 as u64) {
+                        out.set(vk as u64, true)
+                    }
+                }
+                kc += 1
+            }
+        }
+        return out
+    }
+
+    // Shows a top-down 32-bit pixel buffer (`width` x `height`, ARGB words).
+    // The buffer must be a heap allocation in natural order (as canvas
+    // framebuffers are); a Ryn array's raw pointer walks it backwards.
+    pub fun present_pixels(mut self, pixels: *u8) {
+        when self.done != 0 || pointer_is_null(pixels) {
+            return
+        }
+        when self.backend == 2 {
+            get_dc := load_symbol(self.lib, "GetDC") as WGetDcFn
+            rel_dc := load_symbol(self.lib2, "ReleaseDC") as WReleaseDcFn
+            stretch_di := load_symbol(self.lib2, "StretchDIBits") as WStretchDiBitsFn
+            mut bmi := BmpInfo {
+                size: 40, width: self.width as i32, height: 0 - (self.height as i32),
+                planes: 1, bit_count: 32, compression: 0, size_image: 0,
+                x_pels: 0, y_pels: 0, clr_used: 0, clr_important: 0,
+            }
+            bmi_ptr := &raw mut bmi
+            hdc := get_dc(self.win as *u8)
+            _ := stretch_di(hdc, 0, 0, self.width as i32, self.height as i32, 0, 0, self.width as i32, self.height as i32, pixels, bmi_ptr as *u8, 0 as u32, 13369376 as u32)
+            _ := rel_dc(self.win as *u8, hdc)
+            return
+        }
+        when self.backend == 1 {
+            visual_fn := load_symbol(self.lib, "XDefaultVisual") as XDefaultVisualFn
+            depth_fn := load_symbol(self.lib, "XDefaultDepth") as XDefaultDepthFn
+            create_image := load_symbol(self.lib, "XCreateImage") as XCreateImageFn
+            put_image := load_symbol(self.lib, "XPutImage") as XPutImageFn
+            destroy_image := load_symbol(self.lib, "XDestroyImage") as XDestroyImageFn
+            flush := load_symbol(self.lib, "XFlush") as XFlushFn
+            visual := visual_fn(self.dpy, self.screen as i32)
+            depth := depth_fn(self.dpy, self.screen as i32)
+            // XDestroyImage frees the image data, so hand it a heap copy, never the caller's buffer.
+            copy := window_alloc_zero(((self.width as u64) * (self.height as u64)) * 4)
+            when pointer_is_null(copy) {
+                return
+            }
+            mut ci: u64 = 0
+            total_words := (self.width as u64) * (self.height as u64)
+            while ci < total_words {
+                w_u32(copy, ci * 4, r_u32(pixels, ci * 4))
+                ci += 1
+            }
+            image := create_image(self.dpy, visual, depth, 2, 0, copy, self.width, self.height, 32, 0)
+            when pointer_is_null(image) {
+                window_free_ptr(copy)
+                return
+            }
+            when self.gc == 0 {
+                create_gc := load_symbol(self.lib, "XCreateGC") as XCreateGcFn
+                self.gc = create_gc(self.dpy, self.win, 0, 0 as *u8)
+            }
+            _ := put_image(self.dpy, self.win, self.gc, image, 0, 0, 0, 0, self.width, self.height)
+            _ := destroy_image(image)
+            flush(self.dpy)
+        }
+    }
+
+    // Destroys the window and closes the display. Idempotent; dropping an
+    // already-closed window does nothing.
+    pub fun close(mut self) {
+        when self.done == 2 {
+            return
+        }
+        when self.backend == 2 {
+            when !pointer_is_null(self.lib) {
+                destroy_window := load_symbol(self.lib, "DestroyWindow") as WDestroyWindowFn
+                _ := destroy_window(self.win as *u8)
+                unload_library(self.lib)
+            }
+            when !pointer_is_null(self.lib2) {
+                unload_library(self.lib2)
+            }
+            window_free_ptr(self.keymap)
+            window_free_ptr(self.msg)
+            self.done = 2
+            return
+        }
+        when pointer_is_null(self.dpy) {
+            self.done = 2
+            return
+        }
+        when !pointer_is_null(self.lib) {
+            destroy_window := load_symbol(self.lib, "XDestroyWindow") as XDestroyWindowFn
+            destroy_window(self.dpy, self.win)
+            when self.gc != 0 {
+                free_gc := load_symbol(self.lib, "XFreeGC") as XFreeGcFn
+                free_gc(self.dpy, self.gc)
+            }
+            close_display := load_symbol(self.lib, "XCloseDisplay") as XCloseDisplayFn
+            close_display(self.dpy)
+            unload_library(self.lib)
+        }
+        window_free_ptr(self.keymap)
+        window_free_ptr(self.msg)
+        self.done = 2
+    }
+}

@@ -1,0 +1,14 @@
+// test: run
+// out: done
+// `std::window::open` either brings up a real window (X11 on Linux, Win32
+// on Windows) or reports a closed one when no backend is available; closing
+// is idempotent either way, and dropping the window releases it.
+use std::window
+
+fun main() {
+    mut win := window::open("Ryn smoke", 320, 240)
+    when win.is_open() {
+        win.close()
+    }
+    echo "done"
+}
