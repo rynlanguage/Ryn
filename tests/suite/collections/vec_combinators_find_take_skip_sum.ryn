@@ -1,0 +1,35 @@
+// test: run
+// out: 19
+// out: 5
+// out: -1
+// out: 2
+// out: 3
+// out: 1
+// out: 3
+// out: 1
+// out: 0
+// `find` returns the first matching element as an `Option`, `take_first`/`skip` cut the vector by a
+// `u64` count, `take_while` stops at the first failing element, and `sum` folds a numeric
+// vector from zero (also on an empty one).
+fun main() {
+    mut v: Vec<i32> = Vec()
+    v.push(5)
+    v.push(3)
+    v.push(8)
+    v.push(3)
+    echo v.sum()
+    found := v.find(x => x > 4)
+    echo choose found { Option::Some(x) => x, Option::None => -1 }
+    missing := v.find(x => x > 100)
+    echo choose missing { Option::Some(x) => x, Option::None => -1 }
+    taken := v.take_first(2 as u64)
+    echo taken.len()
+    echo taken[1]
+    skipped := v.skip(3 as u64)
+    echo skipped.len()
+    echo skipped[0]
+    whilelt := v.take_while(x => x > 4)
+    echo whilelt.len()
+    empty: Vec<i32> = Vec()
+    echo empty.sum()
+}

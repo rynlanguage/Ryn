@@ -1,0 +1,41 @@
+// test: run
+// out: 10
+// out: 2
+// out: 23
+// out: 3
+// out: 8
+// out: -1
+// out: 3
+// out: 3
+// out: 5
+// out: 8
+// `zip` pairs elements up to the shorter vector, `enumerate` numbers them from zero,
+// `min_by`/`max_by` keep the element a comparator calls smallest/largest (`None` on empty),
+// and `sort_by` orders a copy by the same comparator without touching the source.
+fun main() {
+    mut v: Vec<i32> = Vec()
+    v.push(5)
+    v.push(3)
+    v.push(8)
+    v.push(3)
+    enumed := v.enumerate((i, x) => i as i32 + x)
+    echo enumed[2]
+    mut w: Vec<i32> = Vec()
+    w.push(10)
+    w.push(20)
+    zipped := v.zip(w, (a, b) => a + b)
+    echo zipped.len()
+    echo zipped[1]
+    mn := v.min_by((a, b) => a < b)
+    echo choose mn { Option::Some(x) => x, Option::None => -1 }
+    mx := v.max_by((a, b) => a < b)
+    echo choose mx { Option::Some(x) => x, Option::None => -1 }
+    empty: Vec<i32> = Vec()
+    none_min := empty.min_by((a, b) => a < b)
+    echo choose none_min { Option::Some(x) => x, Option::None => -1 }
+    sorted := v.sort_by((a, b) => a < b)
+    echo sorted[0]
+    echo sorted[1]
+    echo sorted[2]
+    echo sorted[3]
+}

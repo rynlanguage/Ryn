@@ -1,0 +1,21 @@
+// test: run
+// out: 2
+// out: 36
+// out: 3
+// A combinator inside another combinator's lambda body: the inner loop runs per outer element
+// (its setup statements are spliced into the outer loop body), and the outer lambda's parameter
+// is captured by the inner lambda.
+fun main() {
+    mut v: Vec<i32> = Vec()
+    v.push(5)
+    v.push(3)
+    v.push(8)
+    mut w: Vec<i32> = Vec()
+    w.push(10)
+    w.push(20)
+    nested := v.map(x => w.map(y => y + x).len())
+    echo nested[0]
+    nested2 := v.map(x => w.map(y => y + x).sum())
+    echo nested2[1]
+    echo nested2.len()
+}

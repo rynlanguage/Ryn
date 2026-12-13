@@ -8,20 +8,27 @@ sequence: minor releases may change language details while the compiler is pre-1
 
 ### Added
 
-- `Vec` combinators `map`, `filter`, `fold`, `any`, `all` and `for_each` (`selfhost/src/middle/lower.ryn`):
-  the argument is an untyped lambda (`x => expr`, a captured local is read on every application),
-  a typed lambda, or a named function. The lowering writes the loop in the caller, so captured
-  locals keep their slots; moving a capture inside the body is `R0240`, a predicate that does
-  not return `bool` is `R0212`, and a lambda with the wrong number of parameters is `R0211`.
-  Captures are read by reference: a body that mutates a captured collection through a method
-  call (for example `sink.push(x)` in `for_each`) sees its own updates on later elements, and
-  the receiver must not be resized while it is iterated. A receiver that is not a plain local
-  (a field, a temporary, `&Vec<T>`, or another combinator's result) is cloned into a hidden
-  local first. Not yet: a combinator inside a lambda body (it would need its setup statements
-  inside the loop), combinators that keep the lambda as a value, and lazy iterators.
-- Tests: `vec_combinators_map_filter_fold_any_all` and `vec_combinators_captures_for_each_and_owned`
-  in `tests/suite/collections/`, plus the `R0212`/`R0240`/`R0211` negatives next to them. The suite
-  inventory count is set to the actual 789 entries (784 before this change; the pinned 744 was stale).
+- `Vec` combinators `map`, `filter`, `fold`, `any`, `all`, `for_each`, `find`, `take_first`, `skip`,
+  `take_while`, `enumerate`, `zip`, `sum`, `min_by`, `max_by` and `sort_by`
+  (`selfhost/src/middle/lower.ryn`): the argument is an untyped lambda (`x => expr`, a captured
+  local is read on every application), a typed lambda, or a named function. The lowering writes
+  the loop in the caller, so captured locals keep their slots; moving a capture inside the body
+  is `R0240`, a predicate that does not return `bool` is `R0212`, and a lambda with the wrong
+  number of parameters is `R0211`. Captures are read by reference: a body that mutates a captured
+  collection through a method call (for example `sink.push(x)` in `for_each`) sees its own updates
+  on later elements, and the receiver must not be resized while it is iterated. A receiver that is
+  not a plain local (a field, a temporary, `&Vec<T>`, or another combinator's result) is cloned
+  into a hidden local first. Combinators nest: a combinator inside a lambda body runs its loop
+  per outer element, and its setup statements are spliced into the outer loop body. `find`,
+  `min_by` and `max_by` return an `Option` (`None` on an empty vector), `zip` stops at the
+  shorter vector, and `sort_by` orders a copy by its comparator (`take_first`, not `take`, which
+  already removes an element by index). Not yet: lambdas kept as
+  values (escaping closures) and lazy iterators.
+- Tests: `vec_combinators_map_filter_fold_any_all`, `vec_combinators_captures_for_each_and_owned`,
+  `vec_combinators_find_take_skip_sum`, `vec_combinators_zip_enumerate_min_max_sort` and
+  `vec_combinators_nested_in_lambda_body` in `tests/suite/collections/`, plus the
+  `R0212`/`R0240`/`R0211` negatives next to them. The suite inventory count is set to the actual
+  792 entries (784 before these changes; the pinned 744 was stale).
 
 ## [0.1.21] — 2026-12-10 — Fix `sync_shadows` clobbering `RAX` on `&raw mut` call arguments
 
