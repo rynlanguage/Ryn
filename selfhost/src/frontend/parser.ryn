@@ -136,6 +136,7 @@ struct VariantTemplate {
 struct Template {
     name: String,
     is_struct: bool,
+    is_union: bool,
     params: Vec<String>,
     first_item: u64,
     item_count: u64,
@@ -1301,7 +1302,7 @@ extend Parser {
         out.append(enc_text(""))
         out.append(enc_str(display))
         out.append(enc_span(template.start, template.end))
-        out.append(enc_bool(false))
+        out.append(enc_bool(template.is_union))
         return Result::Ok(out)
     }
 
@@ -2927,9 +2928,6 @@ extend Parser {
         when repr_c && self.peek_kind() == lexer::Tk::LESS {
             return Result::Err(self.error("generic `#[repr(C)]` structs are not supported"))
         }
-        when is_union && self.peek_kind() == lexer::Tk::LESS {
-            return Result::Err(self.error("unions cannot have type parameters yet"))
-        }
         when is_union && has_drop {
             return Result::Err(self.error("unions cannot have destructors"))
         }
@@ -2957,12 +2955,18 @@ extend Parser {
         }
         end := (self.expect(lexer::Tk::RBRACE, "expected `}` after structure fields")?).end
         when is_union {
+            // At most one field may carry a default value: it is the field a literal with no
+            // initializer writes (see the union literal lowering).
+            mut defaults: u64 = 0
             mut fitem := first_field
             while fitem < first_field + field_count {
                 when !self.template_fields[fitem].default_code.is_empty() {
-                    return Result::Err(self.error("union fields cannot have default values"))
+                    defaults += 1
                 }
                 fitem += 1
+            }
+            when defaults > 1 {
+                return Result::Err(self.error("a union may have at most one field with a default value"))
             }
         }
         self.forget_type_parameters(type_parameters.clone())
@@ -2985,6 +2989,7 @@ extend Parser {
             self.templates.push(Template {
                 name: name.clone(),
                 is_struct: true,
+                is_union: is_union,
                 params: type_parameters,
                 first_item: first_field,
                 item_count: field_count,
@@ -3108,6 +3113,7 @@ extend Parser {
             self.templates.push(Template {
                 name: name.clone(),
                 is_struct: false,
+                is_union: false,
                 params: type_parameters,
                 first_item: first_variant,
                 item_count: variant_count,

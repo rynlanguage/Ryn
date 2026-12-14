@@ -1,0 +1,18 @@
+// test: run
+// out: 7
+// out: 1
+// out: true
+// exit: 0
+// A union may give one field a default value: a literal with no initializer writes that field
+// (reading the other field then reinterprets its bytes, here code=1 for flag=true).
+union Mode {
+    code: u32 = 7,
+    flag: bool,
+}
+fun main() {
+    m := Mode {}
+    echo m.code
+    m2 := Mode { flag: true }
+    echo m2.code
+    echo m2.flag
+}

@@ -1,0 +1,18 @@
+// test: run
+// out: 41
+// out: 9
+// exit: 0
+// A generic union: fields overlap per instance, `Self` is the instantiated type in its generic `extend`.
+union Slot<T> {
+    value: T,
+    raw: u64,
+}
+extend<T> Slot<T> {
+    pub fun with_raw(self, v: u64) -> Self => Self { raw: v }
+    pub fun as_raw(self) -> u64 => self.raw
+}
+fun main() {
+    s := Slot::<u32> { value: 41 }
+    echo s.raw
+    echo s.with_raw(9).value
+}

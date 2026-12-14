@@ -129,7 +129,7 @@ Useful options: `--release` (outputs go to `build/release`), `-o/--output <path>
 - Control flow: `when`/`else when`/`else` as statements and as values, `while`, `for i in start..end`
   and `start..=end`, `for item in vec`, `break`, `continue`, `defer { ... }`.
 - `struct` data with `extend` methods (`self`, `mut self`, associated functions and constants),
-  `union` declarations whose fields share storage (scalar fields, largest wins),
+  `union` declarations whose fields share storage (scalar fields, largest wins; generic unions too),
   `Self` as the extended type in signatures and literals, fields with default values
   (`x: i32 = 0`, used when a literal omits the field), `shape` contracts with generic bounds,
   `#[derive(Clone, Eq, Hash, Default)]`, operator overloading through

@@ -1,5 +1,5 @@
 // test: fail
 // code: R0263
-// msg: a union field must be a scalar or a plain structure of scalars
+// msg: a union field must be a scalar or a raw pointer
 union U { s: String, n: u32 }
 fun main() { echo 1 }

@@ -1,4 +1,4 @@
 // test: fail
-// msg: union fields cannot have default values
-union U { a: u32 = 5 }
+// msg: a union may have at most one field with a default value
+union Mode { code: u32 = 7, alt: u32 = 9 }
 fun main() { echo 1 }

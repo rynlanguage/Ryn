@@ -1,0 +1,6 @@
+// test: fail
+// code: R0263
+// msg: a union field must be a scalar or a raw pointer
+struct Halves { lo: u16, hi: u16 }
+union Word { whole: u32, halves: Halves }
+fun main() { echo 1 }

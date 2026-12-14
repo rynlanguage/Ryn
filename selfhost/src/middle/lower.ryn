@@ -2438,26 +2438,16 @@ extend Lowering {
     // The slots a value of `ty` occupies: two for `str`, one for a scalar, and the sum for a structure.
     // Whether a type may be a union field: a scalar, or a plain structure of such (arrays keep their own
     // reversed cell layout in values, which is not the byte overlap a union promises).
+    // Whether a type may be a union field: a scalar or a raw pointer. (Plain structures and arrays are
+    // rejected for now: their cell layout is not the byte overlap a union field below a sub-field needs.)
     fun union_field_ok(self, ty: String, depth: u64) -> bool {
-        when depth > 64 { return false }
-        when self.move_only_value(ty.clone(), 0) { return false }
         when is_integer_word(ty.clone()) || ty == "Bool" || ty == "Char" || ty == "F32" || ty == "F64" {
             return true
         }
         when ty.starts_with("RawPointer ") {
             return true
         }
-        id := struct_id_of(ty.clone())
-        when id.is_none() {
-            return false
-        }
-        mut ok: bool = true
-        for field_ty in self.structs[id.unwrap()].field_types.clone() {
-            when !self.union_field_ok(field_ty, depth + 1) {
-                ok = false
-            }
-        }
-        return ok
+        return false
     }
 
     fun slot_count(self, ty: String) -> u64 {
@@ -4802,7 +4792,13 @@ extend Lowering {
     // then the first field left out is reported (`R0229`).
     // The IR text of a zero value of a plain type word (for the unwritten fields of a union literal).
     fun zero_value_text(self, ty: String) -> String {
-        when is_integer_word(ty.clone()) || ty == "Bool" || ty == "Char" {
+        when ty == "Bool" {
+            return String("Boolean 0")
+        }
+        when ty == "Char" {
+            return String("Character 0")
+        }
+        when is_integer_word(ty.clone()) {
             return join(words3(String("Integer"), String("0"), ty.clone()))
         }
         when ty == "F32" || ty == "F64" {
@@ -4886,6 +4882,27 @@ extend Lowering {
             written_field = field
             written_value = value
             position += 1
+        }
+        // No field written: the one field with a declared default (at most one, by construction) is written.
+        when written_field == (18446744073709551615 as u64) {
+            mut f: u64 = 0
+            while f < self.structs[id].field_defaults.len() {
+                deflt := self.structs[id].field_defaults[f]
+                when deflt != (18446744073709551615 as u64) {
+                    field_ty := self.structs[id].field_types[f].clone()
+                    value_result := self.moved_expression(deflt, field_ty.clone())
+                    when value_result.is_err() {
+                        return Result::Err(value_result.unwrap_err())
+                    }
+                    value := value_result.unwrap()
+                    when value.ty != field_ty {
+                        return Result::Err(unsupported("structure field type"))
+                    }
+                    written_field = f
+                    written_value = value
+                }
+                f += 1
+            }
         }
         mut tokens: Vec<String> = Vec()
         tokens.push(String("StructValue"))
@@ -9212,7 +9229,7 @@ extend Lowering {
                 }
                 resolved := resolved_type.unwrap()
                 when definition.is_union && !self.union_field_ok(resolved.clone(), 0) {
-                    self.report(diagnostic("R0263", field.span.start, field.span.end, String("a union field must be a scalar or a plain structure of scalars"), String("use a scalar type, or a plain structure of scalars")))?
+                    self.report(diagnostic("R0263", field.span.start, field.span.end, String("a union field must be a scalar or a raw pointer"), String("use a scalar type, or a plain structure of scalars")))?
                 }
                 when is_slice_word(resolved.clone()) {
                     self.report(diagnostic("R0250", field.span.start, field.span.end, String("a borrowed slice cannot be stored in a structure field without lifetime annotations"), String("store an owning collection and borrow a slice when calling a function")))?
