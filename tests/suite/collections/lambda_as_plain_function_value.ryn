@@ -1,0 +1,25 @@
+// test: run
+// out: 42
+// out: 42
+// out: 11
+// out: 6
+// out: 101
+// An untyped lambda that captures nothing is a plain function value: it can be passed to a
+// function expecting a `fun` type, bound with an annotation and called (and passed on), or
+// stored in a lazy iterator adapter. It is registered as a real function at the use site.
+fun apply(v: i32, f: fun(i32) -> i32) -> i32 => f(v)
+
+fun main() {
+    echo apply(21, x => x * 2)
+    f: fun(i32) -> i32 = x => x + 1
+    echo f(41)
+    echo apply(10, f)
+    mut v: Vec<i32> = Vec()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    doubled := v.iter().map(x => x * 2).collect()
+    echo doubled[2]
+    inc := v.iter().map(y => y + 100).collect()
+    echo inc[0]
+}

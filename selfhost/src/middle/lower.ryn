@@ -60,6 +60,7 @@ pub struct LambdaApplied {
 pub struct ClosureBinding {
     name: String,
     slot: u64,
+    scope: String,
     names: Vec<String>,
     body: u64,
     types: Vec<String>,
@@ -242,6 +243,9 @@ pub struct Lowering {
     argument_loans: Vec<ExplicitBorrow>,
     // Lambdas bound to local names in the function being lowered, by their local's slot.
     closures: Vec<ClosureBinding>,
+    // Synthesized lambda functions (from untyped lambdas used as values), lowered after the
+    // program's own functions like the generated `clone` methods.
+    generated_wrappers: Vec<u64>,
     // Statements still reachable after the current statement, including loop backedges.
     live_tail: Vec<u64>,
     live_result: u64,
@@ -6832,6 +6836,49 @@ fun redeclared_let(name: String, start: u64, end: u64) -> String {
     }
 
     fun call_at(mut self, name: String, type_arguments: Vec<u64>, arguments: Vec<u64>, span: ast::Span, expected: String) -> Result<Lowered, String> {
+        // An untyped lambda used as a plain function value (annotated let, function argument):
+        // when it captures nothing, register it as a real function and take its address.
+        when name == "$lambda" {
+            when arguments.len() != 2 {
+                return Result::Err(unsupported("lambda arguments"))
+            }
+            csv := choose self.program.exprs[arguments[0]] {
+                ast::ExprTree::StrLit(text, _s) => Option::Some(text),
+                _ => Option::None,
+            }
+            when csv.is_none() {
+                return Result::Err(unsupported("lambda parameters"))
+            }
+            text := csv.unwrap()
+            mut names: Vec<String> = Vec()
+            when !text.is_empty() {
+                for part in text.split(",") {
+                    names.push(part)
+                }
+            }
+            parts := function_pointer_parts(expected.clone())
+            when parts.is_none() {
+                return Result::Err(diagnostic("R0212", span.start, span.end, String("a lambda used as a value needs a function type here"), String("annotate it: `f: fun(T) -> U = x => ...`")))
+            }
+            all := parts.unwrap()
+            mut params: Vec<String> = Vec()
+            mut pat: u64 = 0
+            while pat + 1 < all.len() {
+                params.push(all[pat].clone())
+                pat += 1
+            }
+            ret := all[all.len() - 1].clone()
+            when names.len() != params.len() {
+                return Result::Err(diagnostic("R0211", span.start, span.end, String("the lambda does not take the arguments its type passes"), String("")))
+            }
+            caps := self.captures_of(arguments[1], names.clone())
+            when !caps.is_empty() {
+                return Result::Err(diagnostic("R0235", span.start, span.end, String("a lambda that captures local variables cannot be used as a plain function value yet"), String("bind it to a local variable and call it there, or pass it to a Vec combinator")))
+            }
+            id := self.register_lambda_function(names, params.clone(), ret.clone(), arguments[1], span)?
+            fun_ty := self.function_pointer_word(params, ret.clone())
+            return Result::Ok(Lowered { text: join(words3(String("FunctionAddress"), num(id), fun_ty.clone())), ty: fun_ty })
+        }
         closure_idx := self.closure_binding(name.clone())
         when closure_idx.is_some() {
             binding := self.closures[closure_idx.unwrap()]
@@ -7891,6 +7938,14 @@ fun redeclared_let(name: String, start: u64, end: u64) -> String {
                 is_closure = true
                 c_names = info.names.clone()
                 c_body = info.body
+                // An annotated, non-capturing lambda is a plain function value instead:
+                // the let path registers it as a function (see `call_at` on `$lambda`).
+                when annotation.is_some() {
+                    caps := self.captures_of(info.body, info.names.clone())
+                    when caps.is_empty() {
+                        is_closure = false
+                    }
+                }
                 when annotation.is_some() {
                     parts := function_pointer_parts(declared.clone())
                     when parts.is_none() {
@@ -7945,7 +8000,7 @@ fun redeclared_let(name: String, start: u64, end: u64) -> String {
                 slot := self.allocate(slot_ty.clone())?
                 self.forget_moved(name.clone())
                 self.declare(Local { name: name.clone(), slot: slot, ty: slot_ty, mutable: mutable })
-                self.closures.push(ClosureBinding { name: name.clone(), slot: slot, names: c_names, body: c_body, types: c_types, ret: c_ret })
+                self.closures.push(ClosureBinding { name: name.clone(), slot: slot, scope: self.current_function.clone(), names: c_names, body: c_body, types: c_types, ret: c_ret })
                 return Result::Ok(false)
             }
         }
@@ -8543,6 +8598,7 @@ fun new_lowering(program: ast::Program, recovering: bool) -> Lowering {
         alias_targets: Vec(),
         setup: Vec(),
         closures: Vec(),
+        generated_wrappers: Vec(),
         recovering: recovering,
         recovered: Vec(),
         abandoned: false,
@@ -9040,6 +9096,9 @@ extend Lowering {
         for struct_id in clone_structs.clone() {
             functions.push(self.clone_function(struct_id))
         }
+        for wrapper_id in self.generated_wrappers.clone() {
+            functions.push(self.function(wrapper_id)?)
+        }
         when self.recovering && self.recovered.len() > 0 {
             return Result::Err(String(""))
         }
@@ -9054,6 +9113,9 @@ extend Lowering {
             mut clone_name := self.structs[struct_id].name.clone()
             clone_name.append("::clone")
             function_names.push(clone_name)
+        }
+        for wrapper_id in self.generated_wrappers.clone() {
+            function_names.push(self.signatures[wrapper_id].name.clone())
         }
         return Result::Ok(assemble(main_index, self.struct_records()?, functions, self.user_enum_records(), function_names, self.kernel_records(count)))
     }
@@ -12219,6 +12281,55 @@ extend Lowering {
         return false
     }
 
+    // The `FunctionPointer` word for a signature of `params` and result `ret`.
+    fun function_pointer_word(self, params: Vec<String>, ret: String) -> String {
+        mut word := String("FunctionPointer ")
+        word.append(String(params.len()))
+        for param in params.clone() {
+            word.append(" ")
+            word.append(param.clone())
+        }
+        when ret.is_empty() {
+            word.append(" -")
+        } else {
+            word.append(" + ")
+            word.append(ret.clone())
+        }
+        word.append(" 0")
+        return word
+    }
+
+    // Registers a synthesized function for a lambda body (an untyped lambda used as a plain
+    // value, or stored in a lazy adapter) and returns its signature id. The definition is
+    // appended to the program; its record is generated after the program's own functions,
+    // like the `clone` methods.
+    fun register_lambda_function(mut self, names: Vec<String>, types: Vec<String>, ret: String, body: u64, span: ast::Span) -> Result<u64, String> {
+        mut param_indices: Vec<u64> = Vec()
+        mut at: u64 = 0
+        while at < names.len() {
+            self.program.types.push(ast::TypeTree::Simple(types[at].clone()))
+            ty_idx := self.program.types.len() - 1
+            self.program.parameters.push(ast::Parameter { name: names[at].clone(), ty: ty_idx, span: span })
+            param_indices.push(self.program.parameters.len() - 1)
+            at += 1
+        }
+        mut fname := String("__lambda_dyn_")
+        fname.append(String(self.signatures.len()))
+        def_idx := self.program.function_defs.len()
+        self.program.function_defs.push(ast::Function {
+            name: fname.clone(), extern_c: false, variadic: false, kernel_local: 0,
+            external_symbol: Option::None, type_parameters: Vec<String>(), type_parameter_bounds: Vec<u64>(),
+            public: false, module_path: self.module.clone(), parameters: param_indices,
+            return_type: Option::None, body: Vec<u64>(), return_value: Option::Some(body), span: span,
+        })
+        self.program.functions.push(def_idx)
+        id := self.signatures.len()
+        self.signatures.push(Signature { name: fname.clone(), params: types.clone(), ret: ret.clone(), public: false, variadic: false, external: false, module: self.module.clone(), return_param: Option::None })
+        self.signature_map.insert(fname.clone(), id)
+        self.generated_wrappers.push(id)
+        return Result::Ok(id)
+    }
+
     // One application of a combinator argument. A lambda's body is lowered with its parameters
     // bound to `slots` (of `types`), in the caller's scope: a local the body reads is a capture,
     // read at each application. The parameters go out of scope afterwards, and a move of a
@@ -12399,7 +12510,7 @@ extend Lowering {
         slot := self.locals[found.unwrap()].slot
         mut at: u64 = 0
         while at < self.closures.len() {
-            when self.closures[at].slot == slot {
+            when self.closures[at].slot == slot && self.closures[at].scope == self.current_function {
                 return Option::Some(at)
             }
             at += 1
@@ -13013,7 +13124,34 @@ extend Lowering {
         }
         info := found.unwrap()
         when !info.is_function {
-            return Result::Err(diagnostic("R0235", info.start, info.end, String("a lazy combinator needs a named function or a typed lambda without captures"), String("use the eager Vec combinators for `x => ...`, or bind a typed lambda")))
+            caps := self.captures_of(info.body, info.names.clone())
+            when !caps.is_empty() {
+                return Result::Err(diagnostic("R0235", info.start, info.end, String("a lambda that captures local variables cannot be stored in a lazy iterator yet"), String("use the eager Vec combinators for captures")))
+            }
+            // Learn the result type by lowering the body once with dummy slots, then
+            // discard that setup: the registered function re-lowers the body per call.
+            setup_before := self.setup.len()
+            mut dummy_slots: Vec<u64> = Vec()
+            mut at: u64 = 0
+            while at < expected_params.len() {
+                dummy_slots.push(self.allocate(expected_params[at].clone())?)
+                at += 1
+            }
+            probed := self.apply_body(info.names.clone(), info.body, dummy_slots, expected_params.clone(), String(""), info.start, info.end)?
+            mut kept_setup: Vec<String> = Vec()
+            mut sat: u64 = 0
+            while sat < setup_before {
+                kept_setup.push(self.setup[sat].clone())
+                sat += 1
+            }
+            self.setup = kept_setup
+            when probed.statement || probed.ty.is_empty() {
+                return Result::Ok(IterFun { text: String(""), ty: String(""), ret: String("") })
+            }
+            id := self.register_lambda_function(info.names.clone(), expected_params.clone(), probed.ty.clone(), info.body, ast::Span { start: info.start, end: info.end })?
+            fun_ty := self.function_pointer_word(expected_params.clone(), probed.ty.clone())
+            text := join(words3(String("FunctionAddress"), num(id), fun_ty.clone()))
+            return Result::Ok(IterFun { text: text, ty: fun_ty, ret: probed.ty.clone() })
         }
         when self.closure_binding(info.function.clone()).is_some() {
             return Result::Err(diagnostic("R0235", info.start, info.end, String("a closure cannot be stored in a lazy iterator yet"), String("use the eager Vec combinators for captures")))

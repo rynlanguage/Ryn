@@ -151,7 +151,9 @@ Useful options: `--release` (outputs go to `build/release`), `-o/--output <path>
 - A lambda bound to a local (`f := x => x + limit`) is a closure: calling `f` lowers its body in
   that scope, reading its captures on every call. A closure cannot escape its function yet
   (returning or storing one is `R0235`); a typed lambda that captures can likewise be bound and
-  called there, or passed to a combinator.
+  called there, or passed to a combinator. An untyped lambda that captures nothing is a plain
+  function value anywhere a `fun` type is expected (`apply(21, x => x * 2)`, an annotated
+  `f: fun(i32) -> i32 = x => x + 1`, or a lazy iterator adapter).
 - Lazy iterators: `v.iter()` with `next()` and `collect()`, plus lazy adapters `map`, `filter`,
   `take_while`, `take_first`, `skip`, `enumerate` and `zip` that do no work until pulled. They
   also work in `for x in it` loops, and `it.count()` drains what remains. An adapter's function
