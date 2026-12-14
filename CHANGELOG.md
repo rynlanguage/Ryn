@@ -4,14 +4,26 @@ All notable changes to Ryn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses a `0.x` version
 sequence: minor releases may change language details while the compiler is pre-1.0.
 
-## [0.1.23] — 2026-12-13 — std::window and the X11 canvas backend
+## [Unreleased]
 
 ### Added
 
+- Escaping closures: a capturing lambda used where a `fun` type is expected — passed to a
+  higher-order function, returned from a factory (directly or through a bound local), stored
+  in a field or vector, bound with an annotation, or kept in a lazy iterator adapter — becomes
+  a closure value: a tagged heap block (wrapper code pointer plus the captured values, owned
+  ones moved in). Indirect calls through function pointers carry the env as a hidden first
+  argument (0 for plain functions, whose values are generated wrappers), selected at run time
+  by the tag bit; `extern "C"` function pointers keep the old convention. Env blocks are
+  not freed yet (function values have no drop glue), so creating closures in a loop leaks
+  one small allocation per closure until that lands.
 - An untyped lambda that captures nothing is now a plain function value: passing
   `apply(21, x => x * 2)` to a `fun` parameter, binding `f: fun(i32) -> i32 = x => x + 1`, or
-  storing it in a lazy iterator adapter registers it as a real function at the use site. A
-  capturing lambda as a plain value is still `R0235` (it would need an environment block).
+  storing it in a lazy iterator adapter registers it as a real function at the use site.
+
+## [0.1.23] — 2026-12-13 — std::window and the X11 canvas backend
+
+### Added
 - Iterators work in `for` loops and drain with `count()`: `for x in v.iter().map(f) { ... }`
   pulls the iterator per iteration (consuming it, with `break` leaving the rest unread), and
   `it.count()` counts what remains. Lowered as a `While` over the same `next()` segment the
@@ -71,7 +83,7 @@ sequence: minor releases may change language details while the compiler is pre-1
   `vec_combinators_nested_in_lambda_body` in `tests/suite/collections/`, plus the
   `R0212`/`R0240`/`R0211` negatives next to them, `iter_lazy_adapters_collect` with its `R0235`
   negative, and the closure escape `R0235` negative. The suite inventory count is set to the actual
-  801 entries (784 before these changes; the pinned 744 was stale).
+  802 entries (784 before these changes; the pinned 744 was stale).
 
 ## [0.1.21] — 2026-12-10 — Fix `sync_shadows` clobbering `RAX` on `&raw mut` call arguments
 

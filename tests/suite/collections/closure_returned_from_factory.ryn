@@ -1,0 +1,23 @@
+// test: run
+// out: 15
+// out: 25
+// out: 42
+// A factory can return a capturing closure (directly, or through a bound local):
+// the returned value is a tagged env block the caller invokes like any function
+// pointer, repeatedly, with the captured values from the factory call.
+fun make_adder(limit: i32) -> fun(i32) -> i32 {
+    return (x: i32) => x + limit
+}
+
+fun make_multiplier(factor: i32) -> fun(i32) -> i32 {
+    f := (x: i32) => x * factor
+    return f
+}
+
+fun main() {
+    add5 := make_adder(5 as i32)
+    echo add5(10 as i32)
+    echo add5(20 as i32)
+    mult := make_multiplier(3 as i32)
+    echo mult(14 as i32)
+}

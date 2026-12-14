@@ -149,10 +149,11 @@ Useful options: `--release` (outputs go to `build/release`), `-o/--output <path>
   function name. The lambda is applied in the caller, once per element, so it reads captured locals
   (moving a capture is `R0240`), and combinators nest inside a lambda body.
 - A lambda bound to a local (`f := x => x + limit`) is a closure: calling `f` lowers its body in
-  that scope, reading its captures on every call. A closure cannot escape its function yet
-  (returning or storing one is `R0235`); a typed lambda that captures can likewise be bound and
-  called there, or passed to a combinator. An untyped lambda that captures nothing is a plain
-  function value anywhere a `fun` type is expected (`apply(21, x => x * 2)`, an annotated
+  that scope, reading its captures on every call. Capturing lambdas also escape as values — a
+  tagged env block (code pointer plus the captured values, owned ones moved in) — so they can be
+  returned from a factory, passed to a higher-order function, stored in fields and vectors, or
+  kept in a lazy iterator adapter. An untyped lambda that captures nothing is a plain function
+  value anywhere a `fun` type is expected (`apply(21, x => x * 2)`, an annotated
   `f: fun(i32) -> i32 = x => x + 1`, or a lazy iterator adapter).
 - Lazy iterators: `v.iter()` with `next()` and `collect()`, plus lazy adapters `map`, `filter`,
   `take_while`, `take_first`, `skip`, `enumerate` and `zip` that do no work until pulled. They

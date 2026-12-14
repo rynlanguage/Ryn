@@ -246,6 +246,9 @@ pub struct Lowering {
     // Synthesized lambda functions (from untyped lambdas used as values), lowered after the
     // program's own functions like the generated `clone` methods.
     generated_wrappers: Vec<u64>,
+    // Plain-function wrappers for the indirect-call env convention, by "<sig>|<fun type>".
+    wrapper_keys: Vec<String>,
+    wrapper_ids: Vec<u64>,
     // Statements still reachable after the current statement, including loop backedges.
     live_tail: Vec<u64>,
     live_result: u64,
@@ -501,6 +504,19 @@ fun block_of(statements: Vec<String>) -> Vec<String> {
     return tokens
 }
 
+// The kind code a minted iterator structure carries in its `layout` field.
+fun iter_kind_code_for(name: String) -> u64 {
+    when name == "iter" { return 1 }
+    when name == "map" { return 2 }
+    when name == "filter" { return 3 }
+    when name == "take_first" { return 4 }
+    when name == "skip" { return 5 }
+    when name == "take_while" { return 6 }
+    when name == "enumerate" { return 7 }
+    when name == "zip" { return 8 }
+    return 0
+}
+
 fun words2(a: String, b: String) -> Vec<String> {
     mut items: Vec<String> = Vec()
     items.push(a)
@@ -533,6 +549,24 @@ fun words5(a: String, b: String, c: String, d: String, e: String) -> Vec<String>
     items.push(d)
     items.push(e)
     return items
+}
+
+// Inline IR text builders, so hand-emitted expressions do not repeat the
+// `join(wordsN(...))` shapes (and their arity) at every site.
+fun ir_local(slot: u64, ty: String, span: ast::Span) -> String {
+    return join(words5(String("Local"), num(slot), ty.clone(), num(span.start), num(span.end)))
+}
+
+fun ir_cast(expr: String, from_ty: String, to_ty: String) -> String {
+    return join(words4(String("Cast"), expr, from_ty.clone(), to_ty.clone()))
+}
+
+fun ir_binary(op: String, left: String, right: String, ty: String) -> String {
+    return join(words5(String("Binary"), op.clone(), left, right, ty.clone()))
+}
+
+fun ir_if(cond: String, then_text: String, else_text: String, ty: String) -> String {
+    return join(words5(String("If"), cond, then_text, else_text, ty.clone()))
 }
 
 fun words7(a: String, b: String, c: String, d: String, e: String, f: String, g: String) -> Vec<String> {
@@ -3056,6 +3090,39 @@ extend Lowering {
         when name == "null" && self.find(name.clone()).is_err() {
             null_span := self.expr_span_of(expression)
             return self.null_expression(expected, null_span)
+        }
+        esc_binding_idx := self.closure_binding(name.clone())
+        when esc_binding_idx.is_some() && expected.starts_with("FunctionPointer ") && !function_pointer_is_external(expected.clone()) {
+            binding := self.closures[esc_binding_idx.unwrap()]
+            parts := function_pointer_parts(expected.clone()).unwrap()
+            mut params: Vec<String> = Vec()
+            mut pat: u64 = 0
+            while pat + 1 < parts.len() {
+                params.push(parts[pat].clone())
+                pat += 1
+            }
+            ret_ty := parts[parts.len() - 1].clone()
+            use_span := self.expr_span_of(expression)
+            value_text := self.closure_value_text(binding.names.clone(), params, ret_ty, binding.body, use_span)?
+            return Result::Ok(Lowered { text: value_text, ty: expected.clone() })
+        }
+        when name.starts_with("__lambda_") && expected.starts_with("FunctionPointer ") {
+            caps := self.lambda_captures(name.clone())
+            when !caps.is_empty() {
+                use_span := self.expr_span_of(expression)
+                when function_pointer_is_external(expected.clone()) {
+                    return Result::Err(diagnostic("R0235", use_span.start, use_span.end, String("a lambda that captures local variables cannot be used as a plain function value yet"), String("bind it to a local variable and call it there, or pass it to a Vec combinator")))
+                }
+                found_sig := self.signature_index(name.clone())?
+                sig_params := self.signatures[found_sig].params.clone()
+                sig_ret := self.signatures[found_sig].ret.clone()
+                converted := self.typed_lambda_source(name.clone(), sig_params.clone(), use_span.start, use_span.end)
+                when converted.is_some() {
+                    src := converted.unwrap()
+                    value_text := self.closure_value_text(src.names.clone(), sig_params.clone(), sig_ret.clone(), src.body, use_span)?
+                    return Result::Ok(Lowered { text: value_text, ty: expected.clone() })
+                }
+            }
         }
         when self.find(name.clone()).is_err() && expected.starts_with("FunctionPointer ") {
             return self.function_address(name, expected)
@@ -5595,7 +5662,7 @@ extend Lowering {
     }
 
     // A name is a local, or a function where a function pointer is expected.
-    fun name_with(self, name: String, span: ast::Span, expected: String) -> Result<Lowered, String> {
+    fun name_with(mut self, name: String, span: ast::Span, expected: String) -> Result<Lowered, String> {
         _ := self.loan_access(name.clone(), false, span)?
         when self.borrowed_name(name.clone(), true) {
             return Result::Err(self.borrow_error(name.clone(), span.start, span.end, String("cannot use a value while a mutable reference to it is active")))
@@ -6873,11 +6940,15 @@ fun redeclared_let(name: String, start: u64, end: u64) -> String {
             }
             caps := self.captures_of(arguments[1], names.clone())
             when !caps.is_empty() {
-                return Result::Err(diagnostic("R0235", span.start, span.end, String("a lambda that captures local variables cannot be used as a plain function value yet"), String("bind it to a local variable and call it there, or pass it to a Vec combinator")))
+                when function_pointer_is_external(expected.clone()) {
+                    return Result::Err(diagnostic("R0235", span.start, span.end, String("a lambda that captures local variables cannot be used as a plain function value yet"), String("bind it to a local variable and call it there, or pass it to a Vec combinator")))
+                }
+                value_text := self.closure_value_text(names.clone(), params.clone(), ret.clone(), arguments[1], span)?
+                return Result::Ok(Lowered { text: value_text, ty: expected.clone() })
             }
             id := self.register_lambda_function(names, params.clone(), ret.clone(), arguments[1], span)?
             fun_ty := self.function_pointer_word(params, ret.clone())
-            return Result::Ok(Lowered { text: join(words3(String("FunctionAddress"), num(id), fun_ty.clone())), ty: fun_ty })
+            return Result::Ok(Lowered { text: self.function_value_text(id, fun_ty.clone())?, ty: fun_ty })
         }
         closure_idx := self.closure_binding(name.clone())
         when closure_idx.is_some() {
@@ -7992,6 +8063,17 @@ fun redeclared_let(name: String, start: u64, end: u64) -> String {
                     }
                 }
             }
+            when is_closure && annotation.is_some() && !function_pointer_is_external(declared.clone()) {
+                caps2 := self.captures_of(c_body, c_names.clone())
+                when !caps2.is_empty() {
+                    value_text := self.closure_value_text(c_names.clone(), c_types.clone(), c_ret.clone(), c_body, span)?
+                    slot := self.allocate(declared.clone())?
+                    self.forget_moved(name.clone())
+                    self.declare(Local { name: name.clone(), slot: slot, ty: declared.clone(), mutable: mutable })
+                    self.statements.push(join(words6(String("Let"), num(slot), declared.clone(), value_text, num(span.start), num(span.end))))
+                    return Result::Ok(false)
+                }
+            }
             when is_closure {
                 mut slot_ty := declared.clone()
                 when slot_ty.is_empty() {
@@ -8254,7 +8336,24 @@ fun redeclared_let(name: String, start: u64, end: u64) -> String {
             span_of := self.expr_span_of(returned)
             return Result::Err(local_reference_error(span_of.start, span_of.end))
         }
-        lowered := self.moved_expression(returned, self.return_ty.clone())?
+        mut lowered := Lowered { text: String(""), ty: String("") }
+        esc_idx := self.closure_binding_of(returned)
+        when esc_idx.is_some() && self.return_ty.starts_with("FunctionPointer ") && !function_pointer_is_external(self.return_ty.clone()) {
+            // Returning a local closure: rebuild it as an escaping closure value.
+            binding := self.closures[esc_idx.unwrap()]
+            parts := function_pointer_parts(self.return_ty.clone()).unwrap()
+            mut params: Vec<String> = Vec()
+            mut pat: u64 = 0
+            while pat + 1 < parts.len() {
+                params.push(parts[pat].clone())
+                pat += 1
+            }
+            ret_ty := parts[parts.len() - 1].clone()
+            value_text := self.closure_value_text(binding.names.clone(), params, ret_ty, binding.body, span)?
+            lowered = Lowered { text: value_text, ty: self.return_ty.clone() }
+        } else {
+            lowered = self.moved_expression(returned, self.return_ty.clone())?
+        }
         // `R0248`: a reference result must come from a reference parameter, directly or through a slice parameter.
         when self.return_ty.starts_with("Reference ") && !self.reference_from_parameter(lowered.text.clone(), lowered.ty.clone()) {
             when lowered.text.starts_with("If ") {
@@ -8599,6 +8698,8 @@ fun new_lowering(program: ast::Program, recovering: bool) -> Lowering {
         setup: Vec(),
         closures: Vec(),
         generated_wrappers: Vec(),
+        wrapper_keys: Vec(),
+        wrapper_ids: Vec(),
         recovering: recovering,
         recovered: Vec(),
         abandoned: false,
@@ -11599,7 +11700,7 @@ extend Lowering {
     }
 
     // A function name used where a function pointer is expected.
-    fun function_address(self, name: String, pointer_ty: String) -> Result<Lowered, String> {
+    fun function_address(mut self, name: String, pointer_ty: String) -> Result<Lowered, String> {
         id := self.signature_index(name)?
         parts := function_pointer_parts(pointer_ty.clone())
         when parts.is_none() {
@@ -11620,10 +11721,44 @@ extend Lowering {
         when self.signatures[id].ret != sigwords[params.len()] {
             return Result::Err(unsupported("function pointer result"))
         }
-        return Result::Ok(Lowered { text: join(words3(String("FunctionAddress"), num(id), pointer_ty.clone())), ty: pointer_ty })
+        text := self.function_value_text(id, pointer_ty.clone())?
+        return Result::Ok(Lowered { text: text, ty: pointer_ty })
     }
 
     // `callback(arguments)` where `callback` is a local function pointer.
+    // The tokens of an indirect call under the env convention: the target and env are
+    // selected at run time from the (possibly tagged) function value in `fn_text`.
+    fun indirect_tokens(self, fn_text: String, fn_ty: String, arg_texts: Vec<String>, ret_ty: String) -> Vec<String> {
+        env_ty := String("RawPointer U8")
+        sigwords := function_pointer_parts(fn_ty.clone()).unwrap()
+        mut wrapper_params: Vec<String> = Vec()
+        wrapper_params.push(env_ty.clone())
+        mut wp: u64 = 0
+        while wp + 1 < sigwords.len() {
+            wrapper_params.push(sigwords[wp].clone())
+            wp += 1
+        }
+        wrapper_ty := self.function_pointer_word(wrapper_params, ret_ty.clone())
+        cast_u64 := ir_cast(fn_text.clone(), fn_ty.clone(), String("U64"))
+        masked := ir_binary(String("BitAnd"), cast_u64.clone(), String("Integer 9223372036854775807 U64"), String("U64"))
+        tagged_cond := ir_binary(String("Ne"), ir_binary(String("BitAnd"), cast_u64.clone(), String("Integer 9223372036854775808 U64"), String("U64")), String("Integer 0 U64"), String("Bool"))
+        masked_env := ir_cast(masked.clone(), String("U64"), env_ty.clone())
+        masked8_env := ir_cast(ir_binary(String("Add"), masked.clone(), String("Integer 8 U64"), String("U64")), String("U64"), env_ty.clone())
+        env_text := ir_if(tagged_cond.clone(), masked8_env.clone(), ir_cast(String("Integer 0 U64"), String("U64"), env_ty.clone()), env_ty.clone())
+        code_load := join(words3(String("Dereference"), masked_env.clone(), wrapper_ty.clone()))
+        target_text := ir_if(tagged_cond.clone(), code_load, fn_text.clone(), wrapper_ty.clone())
+        mut tokens: Vec<String> = Vec()
+        tokens.push(String("IndirectFunctionPointer"))
+        tokens.push(wrapper_ty.clone())
+        tokens.push(num(arg_texts.len() + 2))
+        tokens.push(target_text)
+        tokens.push(env_text)
+        for arg_text in arg_texts.clone() {
+            tokens.push(arg_text)
+        }
+        return tokens
+    }
+
     fun indirect_call(mut self, name: String, arguments: Vec<u64>, span: ast::Span) -> Result<Lowered, String> {
         found := self.find(name)?
         local := self.locals[found]
@@ -11632,11 +11767,7 @@ extend Lowering {
         when arguments.len() + 1 != sigwords.len() {
             return Result::Err(unsupported("function pointer argument count"))
         }
-        mut tokens: Vec<String> = Vec()
-        tokens.push(String("IndirectFunctionPointer"))
-        tokens.push(local.ty.clone())
-        tokens.push(num(arguments.len() + 1))
-        tokens.push(join(words5(String("Local"), num(local.slot), local.ty.clone(), num(span.start), num(span.end))))
+        mut arg_texts: Vec<String> = Vec()
         mut position: u64 = 0
         while position < arguments.len() {
             // A reference to a local for a pointer parameter of a C function is passed as the local's address.
@@ -11645,7 +11776,7 @@ extend Lowering {
                 when address.ty != sigwords[position] {
                     return Result::Err(unsupported("function pointer argument type"))
                 }
-                tokens.push(address.text)
+                arg_texts.push(address.text)
                 position += 1
                 continue
             }
@@ -11653,11 +11784,27 @@ extend Lowering {
             when value.ty != sigwords[position] {
                 return Result::Err(unsupported("function pointer argument type"))
             }
-            tokens.push(value.text)
+            arg_texts.push(value.text)
             position += 1
         }
         result_at := arguments.len()
-        return Result::Ok(Lowered { text: join(tokens), ty: sigwords[result_at].clone() })
+        ret_ty := sigwords[result_at].clone()
+        fn_text := join(words5(String("Local"), num(local.slot), local.ty.clone(), num(span.start), num(span.end)))
+        when external {
+            mut tokens: Vec<String> = Vec()
+            tokens.push(String("IndirectFunctionPointer"))
+            tokens.push(local.ty.clone())
+            tokens.push(num(arguments.len() + 1))
+            tokens.push(fn_text.clone())
+            for arg_text in arg_texts.clone() {
+                tokens.push(arg_text)
+            }
+            return Result::Ok(Lowered { text: join(tokens), ty: ret_ty })
+        }
+        // Ryn function pointers carry a hidden env argument: the value is either a wrapper
+        // address (env 0) or a tagged closure block (env = block, target = block[0]).
+        tokens := self.indirect_tokens(fn_text.clone(), local.ty.clone(), arg_texts.clone(), ret_ty.clone())
+        return Result::Ok(Lowered { text: join(tokens), ty: ret_ty })
     }
 
     // `[a, b, c]`: the element type is the expected one, else the first element's.
@@ -12053,9 +12200,9 @@ extend Lowering {
     // `While` whose setup runs one `next()` step per test; the item is the unwrapped value.
     fun foreach_iterator_statement(mut self, name: String, name_span: ast::Span, lowered: Lowered, iter_id: u64, collection_span: ast::Span, body: Vec<u64>) -> Result<bool, String> {
         parts := self.iter_parts(iter_id)
-        kind := parts[1].clone()
+        kind_code := self.structs[iter_id].layout
         mut item_ty := parts[2].clone()
-        when kind == "map" || kind == "enumerate" || kind == "zip" {
+        when kind_code == 2 || kind_code == 7 || kind_code == 8 {
             item_ty = parts[3].clone()
         }
         vector_slot := self.allocate(lowered.ty.clone())?
@@ -12303,7 +12450,8 @@ extend Lowering {
     // value, or stored in a lazy adapter) and returns its signature id. The definition is
     // appended to the program; its record is generated after the program's own functions,
     // like the `clone` methods.
-    fun register_lambda_function(mut self, names: Vec<String>, types: Vec<String>, ret: String, body: u64, span: ast::Span) -> Result<u64, String> {
+    // Synthesized parameter entries for `names` of `types`, as program parameter indices.
+    fun synth_param_indices(mut self, names: Vec<String>, types: Vec<String>, span: ast::Span) -> Vec<u64> {
         mut param_indices: Vec<u64> = Vec()
         mut at: u64 = 0
         while at < names.len() {
@@ -12313,21 +12461,246 @@ extend Lowering {
             param_indices.push(self.program.parameters.len() - 1)
             at += 1
         }
-        mut fname := String("__lambda_dyn_")
-        fname.append(String(self.signatures.len()))
+        return param_indices
+    }
+
+    // Registers one synthesized function: appends its definition and signature and queues
+    // its record for generation after the program's own functions (like `clone` methods).
+    fun register_synth_function(mut self, fname: String, param_indices: Vec<u64>, param_words: Vec<String>, ret: String, body_stmts: Vec<u64>, return_value: Option<u64>, ret_type_idx: Option<u64>, module: String, span: ast::Span) -> u64 {
         def_idx := self.program.function_defs.len()
         self.program.function_defs.push(ast::Function {
             name: fname.clone(), extern_c: false, variadic: false, kernel_local: 0,
             external_symbol: Option::None, type_parameters: Vec<String>(), type_parameter_bounds: Vec<u64>(),
-            public: false, module_path: self.module.clone(), parameters: param_indices,
-            return_type: Option::None, body: Vec<u64>(), return_value: Option::Some(body), span: span,
+            public: false, module_path: module.clone(), parameters: param_indices,
+            return_type: ret_type_idx, body: body_stmts, return_value: return_value, span: span,
         })
         self.program.functions.push(def_idx)
         id := self.signatures.len()
-        self.signatures.push(Signature { name: fname.clone(), params: types.clone(), ret: ret.clone(), public: false, variadic: false, external: false, module: self.module.clone(), return_param: Option::None })
+        self.signatures.push(Signature { name: fname.clone(), params: param_words, ret: ret, public: false, variadic: false, external: false, module: module, return_param: Option::None })
         self.signature_map.insert(fname.clone(), id)
         self.generated_wrappers.push(id)
+        return id
+    }
+
+    fun register_lambda_function(mut self, names: Vec<String>, types: Vec<String>, ret: String, body: u64, span: ast::Span) -> Result<u64, String> {
+        param_indices := self.synth_param_indices(names.clone(), types.clone(), span)
+        mut fname := String("__lambda_dyn_")
+        fname.append(String(self.signatures.len()))
+        id := self.register_synth_function(fname, param_indices, types.clone(), ret.clone(), Vec<u64>(), Option::Some(body), Option::None, self.module.clone(), span)
         return Result::Ok(id)
+    }
+
+    // A wrapper for a plain function used as a Ryn function value: it takes the hidden env
+    // argument of the indirect-call convention first and forwards the rest.
+    fun register_plain_wrapper(mut self, sig_id: u64, fun_ty: String) -> Result<u64, String> {
+        sig := self.signatures[sig_id]
+        def_orig := self.program.function_defs[self.program.functions[sig_id]]
+        mut is_method := sig.name.contains("#method")
+        when !def_orig.parameters.is_empty() {
+            when self.program.parameters[def_orig.parameters[0]].name.clone() == "self" {
+                is_method = true
+            }
+        }
+        when is_method {
+            return Result::Err(diagnostic("R0235", def_orig.span.start, def_orig.span.end, String("a method cannot be used as a plain function value yet"), String("call it on its receiver, or pass a closure instead")))
+        }
+        span := def_orig.span
+        env_ty := String("RawPointer U8")
+        mut env_names: Vec<String> = Vec()
+        env_names.push(String(" env"))
+        mut env_types: Vec<String> = Vec()
+        env_types.push(env_ty.clone())
+        mut param_indices := self.synth_param_indices(env_names, env_types, span)
+        mut arg_indices: Vec<u64> = Vec()
+        for param_idx in def_orig.parameters.clone() {
+            param_indices.push(param_idx)
+            arg_indices.push(self.add_expr(ast::ExprTree::NameRef(self.program.parameters[param_idx].name.clone(), span)))
+        }
+        mut body_indices: Vec<u64> = Vec()
+        mut wrapper_ret_type: Option<u64> = Option::None
+        when sig.ret.is_empty() {
+            call_stmt_idx := self.program.stmts.len()
+            self.program.stmts.push(ast::Stmt::CallS(sig.name.clone(), Vec<u64>(), arg_indices, span))
+            body_indices.push(call_stmt_idx)
+            ret_idx := self.program.stmts.len()
+            self.program.stmts.push(ast::Stmt::ReturnS(Option::None, span))
+            body_indices.push(ret_idx)
+        } else {
+            self.program.types.push(ast::TypeTree::Simple(sig.ret.clone()))
+            wrapper_ret_type = Option::Some(self.program.types.len() - 1)
+            call_idx := self.add_expr(ast::ExprTree::CallE(sig.name.clone(), Vec<u64>(), arg_indices, span))
+            ret_idx := self.program.stmts.len()
+            self.program.stmts.push(ast::Stmt::ReturnS(Option::Some(call_idx), span))
+            body_indices.push(ret_idx)
+        }
+        mut fname := String("__wrap_")
+        fname.append(String(sig_id))
+        mut wrapper_params: Vec<String> = Vec()
+        wrapper_params.push(env_ty.clone())
+        for param in sig.params.clone() {
+            wrapper_params.push(param)
+        }
+        id := self.register_synth_function(fname, param_indices, wrapper_params, sig.ret.clone(), body_indices, Option::None, wrapper_ret_type, sig.module.clone(), span)
+        return Result::Ok(id)
+    }
+
+    // The type word a wrapper address carries: the wrapper's own signature (so the backend
+    // materializes the address directly, with no adapting thunk), or the plain type when the
+    // "wrapper" is the function itself.
+    fun wrapper_address_ty(self, wid: u64, sig_id: u64, fun_ty: String) -> String {
+        when wid == sig_id {
+            return fun_ty
+        }
+        return self.function_pointer_word(self.signatures[wid].params.clone(), self.signatures[wid].ret.clone())
+    }
+
+    // The value of a plain function used as a Ryn function pointer: a wrapper address (the
+    // indirect-call convention passes it an env argument), or the direct address for `extern`.
+    fun function_value_text(mut self, sig_id: u64, fun_ty: String) -> Result<String, String> {
+        when function_pointer_is_external(fun_ty.clone()) {
+            return Result::Ok(join(words3(String("FunctionAddress"), num(sig_id), fun_ty.clone())))
+        }
+        mut key := String("")
+        key.append(String(sig_id))
+        key.append("|")
+        key.append(fun_ty.clone())
+        mut at: u64 = 0
+        while at < self.wrapper_keys.len() {
+            when self.wrapper_keys[at].clone() == key {
+                wid := self.wrapper_ids[at]
+                return Result::Ok(join(words3(String("FunctionAddress"), num(wid), self.wrapper_address_ty(wid, sig_id, fun_ty.clone()))))
+            }
+            at += 1
+        }
+        wid := self.register_plain_wrapper(sig_id, fun_ty.clone())?
+        self.wrapper_keys.push(key)
+        self.wrapper_ids.push(wid)
+        return Result::Ok(join(words3(String("FunctionAddress"), num(wid), self.wrapper_address_ty(wid, sig_id, fun_ty.clone()))))
+    }
+
+    fun append_stmt(mut self, stmt: ast::Stmt) -> Result<u64, String> {
+        idx := self.program.stmts.len()
+        self.program.stmts.push(stmt)
+        return Result::Ok(idx)
+    }
+
+    // A lambda body expression as a statement (for a void closure wrapper).
+    fun lambda_body_statement(mut self, body: u64, span: ast::Span) -> Result<u64, String> {
+        return choose self.program.exprs[body] {
+            ast::ExprTree::MethodCallE(recv, name, _ta, args, _s) => self.append_stmt(ast::Stmt::MethodCallS(recv, name, args, span)),
+            ast::ExprTree::CallE(name, ta, args, _s) => self.append_stmt(ast::Stmt::CallS(name, ta, args, span)),
+            _ => Result::Err(unsupported("void closure body")),
+        }
+    }
+
+    // The wrapper a closure value points at: its parameters are the hidden env block (as a
+    // reference to the minted env structure) followed by the lambda's, its body loads each
+    // capture from the env and runs the lambda body with them as locals.
+    fun register_closure_wrapper(mut self, names: Vec<String>, types: Vec<String>, ret: String, body: u64, cap_names: Vec<String>, env_id: u64, span: ast::Span) -> Result<u64, String> {
+        mut env_ref_word := String("Reference ")
+        env_ref_word.append(struct_word(env_id))
+        env_ref_word.append(" 0")
+        mut env_names: Vec<String> = Vec()
+        env_names.push(String(" env"))
+        mut env_types: Vec<String> = Vec()
+        env_types.push(env_ref_word.clone())
+        mut param_indices := self.synth_param_indices(env_names, env_types, span)
+        user_indices := self.synth_param_indices(names.clone(), types.clone(), span)
+        for user_idx in user_indices.clone() {
+            param_indices.push(user_idx)
+        }
+        mut body_indices: Vec<u64> = Vec()
+        for cap in cap_names.clone() {
+            env_ref := self.add_expr(ast::ExprTree::NameRef(String(" env"), span))
+            load_idx := self.add_expr(ast::ExprTree::FieldE(env_ref, cap.clone(), span, span))
+            let_idx := self.program.stmts.len()
+            self.program.stmts.push(ast::Stmt::LetS(cap.clone(), false, Option::None, load_idx, span))
+            body_indices.push(let_idx)
+        }
+        mut wrapper_ret_type: Option<u64> = Option::None
+        when ret.is_empty() {
+            body_stmt_idx := self.lambda_body_statement(body, span)?
+            body_indices.push(body_stmt_idx)
+            ret_idx := self.program.stmts.len()
+            self.program.stmts.push(ast::Stmt::ReturnS(Option::None, span))
+            body_indices.push(ret_idx)
+        } else {
+            self.program.types.push(ast::TypeTree::Simple(ret.clone()))
+            wrapper_ret_type = Option::Some(self.program.types.len() - 1)
+            ret_idx := self.program.stmts.len()
+            self.program.stmts.push(ast::Stmt::ReturnS(Option::Some(body), span))
+            body_indices.push(ret_idx)
+        }
+        mut fname := String("__lambda_env_")
+        fname.append(String(self.signatures.len()))
+        mut wrapper_params: Vec<String> = Vec()
+        wrapper_params.push(env_ref_word.clone())
+        for param in types.clone() {
+            wrapper_params.push(param)
+        }
+        id := self.register_synth_function(fname, param_indices, wrapper_params, ret.clone(), body_indices, Option::None, wrapper_ret_type, self.module.clone(), span)
+        return Result::Ok(id)
+    }
+
+    fun env_malloc_id(self) -> Result<u64, String> {
+        found := self.signature_exact(String("std::native::malloc"))
+        when found.is_ok() {
+            return found
+        }
+        return self.signature_index(String("malloc"))
+    }
+
+    // An escaping closure value for a capturing lambda: a heap block tagged in its
+    // top bit, whose first cell is the wrapper address and whose env structure
+    // holds the captures (scalars copied, owned values moved). Setup statements
+    // allocating and filling the block are emitted here.
+    // Note: env blocks are never freed (function values have no drop glue), so
+    // creating closures in a loop leaks their env allocations by design for now.
+    fun closure_value_text(mut self, names: Vec<String>, types: Vec<String>, ret: String, body: u64, span: ast::Span) -> Result<String, String> {
+        caps := self.captures_of(body, names.clone())
+        mut cap_types: Vec<String> = Vec()
+        mut cap_slots: Vec<u64> = Vec()
+        for cap in caps.clone() {
+            idx := self.find(cap.clone())?
+            cap_types.push(self.locals[idx].ty.clone())
+            cap_slots.push(self.locals[idx].slot)
+        }
+        mut env_key := String("$RynEnv|")
+        env_key.append(String(body))
+        env_key.append("|")
+        env_key.append(String(span.start))
+        env_id := self.mint_iter_struct(env_key, caps.clone(), cap_types.clone(), 0)
+        wrapper_id := self.register_closure_wrapper(names.clone(), types.clone(), ret.clone(), body, caps.clone(), env_id, span)?
+        fun_ty := self.function_pointer_word(types.clone(), ret.clone())
+        env_cells := self.slot_count(struct_word(env_id))
+        bytes := (1 + env_cells) * 8
+        malloc_id := self.env_malloc_id()?
+        block_slot := self.allocate(String("RawPointer U8"))?
+        self.declare(Local { name: String(" closure env"), slot: block_slot, ty: String("RawPointer U8"), mutable: false })
+        block_text := ir_local(block_slot, String("RawPointer U8"), span)
+        call_inner := join(words3(String("Function"), num(malloc_id), String("1")))
+        malloc_text := join(words4(String("Call"), call_inner, join(words3(String("Integer"), num(bytes), String("U64"))), String("RawPointer U8")))
+        self.setup.push(join(words6(String("Let"), num(block_slot), String("RawPointer U8"), malloc_text, num(span.start), num(span.end))))
+        code_ptr_text := ir_cast(block_text.clone(), String("RawPointer U8"), fun_ty.clone())
+        wrapper_addr_ty := self.function_pointer_word(self.signatures[wrapper_id].params.clone(), self.signatures[wrapper_id].ret.clone())
+        wrapper_addr := join(words3(String("FunctionAddress"), num(wrapper_id), wrapper_addr_ty))
+        self.setup.push(join(words4(String("DereferenceAssign"), code_ptr_text, fun_ty.clone(), wrapper_addr)))
+        mut env_ref_word := String("Reference ")
+        env_ref_word.append(struct_word(env_id))
+        env_ref_word.append(" 0")
+        env_ref_text := ir_cast(ir_binary(String("Add"), ir_cast(block_text.clone(), String("RawPointer U8"), String("U64")), String("Integer 8 U64"), String("U64")), String("U64"), String("RawPointer U8"))
+        mut at: u64 = 0
+        while at < caps.len() {
+            mut value_text := ir_local(cap_slots[at], cap_types[at].clone(), span)
+            when self.owns(cap_types[at].clone()) {
+                value_text = join(words3(String("Move"), num(cap_slots[at]), cap_types[at].clone()))
+                self.pending_moves.push(MovedValue { name: caps[at].clone(), slot: cap_slots[at], start: span.start, end: span.end, part: false })
+            }
+            self.setup.push(join(words6(String("ReferenceFieldAssign"), env_ref_text.clone(), num(env_id), num(at), cap_types[at].clone(), value_text)))
+            at += 1
+        }
+        tagged := ir_cast(ir_binary(String("BitOr"), ir_cast(block_text.clone(), String("RawPointer U8"), String("U64")), String("Integer 9223372036854775808 U64"), String("U64")), String("U64"), fun_ty.clone())
+        return Result::Ok(tagged)
     }
 
     // One application of a combinator argument. A lambda's body is lowered with its parameters
@@ -12518,6 +12891,14 @@ extend Lowering {
         return Option::None
     }
 
+    // The closure binding of the local named by the expression at `index`, when it is one.
+    fun closure_binding_of(self, index: u64) -> Option<u64> {
+        return choose self.program.exprs[index] {
+            ast::ExprTree::NameRef(name, _s) => self.closure_binding(name),
+            _ => Option::None,
+        }
+    }
+
     // The captures of a lifted `__lambda_` function called by name: referenced names that are
     // locals here and not its parameters (empty when it captures nothing or is not a lambda).
     fun lambda_captures(self, name: String) -> Vec<String> {
@@ -12641,7 +13022,8 @@ extend Lowering {
         return key
     }
 
-    fun mint_iter_struct(mut self, key: String, field_names: Vec<String>, field_types: Vec<String>) -> u64 {
+    fun mint_iter_struct(mut self, key: String, field_names: Vec<String>, field_types: Vec<String>, layout: u64) -> u64 {
+        // `layout` carries the minted iterator kind code (see `iter_kind_code_for`).
         mut at: u64 = 0
         while at < self.structs.len() {
             when self.structs[at].name == key {
@@ -12655,7 +13037,7 @@ extend Lowering {
             publics.push(0)
             field_at += 1
         }
-        self.structs.push(StructInfo { name: key, field_names: field_names, field_types: field_types, field_public: publics, repr_c: 0, derives_clone: 0, derives_hash: 0, drop_name: String(""), module_path: self.module.clone(), public: false, layout: 0 })
+        self.structs.push(StructInfo { name: key, field_names: field_names, field_types: field_types, field_public: publics, repr_c: 0, derives_clone: 0, derives_hash: 0, drop_name: String(""), module_path: self.module.clone(), public: false, layout: layout })
         return self.structs.len() - 1
     }
 
@@ -12666,7 +13048,7 @@ extend Lowering {
         mut types: Vec<String> = Vec()
         types.push(join(words2(String("Vec"), elem.clone())))
         types.push(String("U64"))
-        return self.mint_iter_struct(self.iter_key(String("iter"), elem.clone(), elem.clone(), String("")), names, types)
+        return self.mint_iter_struct(self.iter_key(String("iter"), elem.clone(), elem.clone(), String("")), names, types, 1)
     }
 
     fun iter_parts(self, id: u64) -> Vec<String> {
@@ -12743,10 +13125,10 @@ extend Lowering {
     fun iter_next_segment(mut self, recv: Lowered, base_slot: u64, id: u64, span: ast::Span) -> Result<IterNext, String> {
         setup_before := self.setup.len()
         parts := self.iter_parts(id)
-        kind := parts[1].clone()
+        kind_code := self.structs[id].layout
         elem := parts[2].clone()
         mut out_elem := parts[3].clone()
-        when kind != "map" && kind != "enumerate" && kind != "zip" {
+        when kind_code != 2 && kind_code != 7 && kind_code != 8 {
             out_elem = elem.clone()
         }
         opt_id := self.option_index(out_elem.clone())?
@@ -12756,7 +13138,7 @@ extend Lowering {
         none_text := self.iter_none_text(opt_id, enum_ty.clone())?
         self.setup.push(join(words6(String("Let"), num(result_slot), enum_ty.clone(), none_text, num(span.start), num(span.end))))
         mut final_text := join(words5(String("Local"), num(result_slot), enum_ty.clone(), num(span.start), num(span.end)))
-        when kind == "iter" {
+        when kind_code == 1 {
             vec_ty := join(words2(String("Vec"), elem.clone()))
             items_text := self.iter_field_text(recv.text.clone(), id, 0, vec_ty.clone(), span)
             index_text := self.iter_field_text(recv.text.clone(), id, 1, String("U64"), span)
@@ -12774,7 +13156,7 @@ extend Lowering {
             branch.push(String("1"))
             branch.push(String("Drop 0"))
             self.setup.push(join(branch))
-        } else when kind == "map" {
+        } else when kind_code == 2 {
             src_word := self.structs[id].field_types[0].clone()
             src_id := struct_id_of(src_word.clone()).unwrap()
             src_text := self.iter_field_text(recv.text.clone(), id, 0, src_word.clone(), span)
@@ -12786,7 +13168,9 @@ extend Lowering {
             }
             f_text := self.iter_field_text(recv.text.clone(), id, 1, fun_ty.clone(), span)
             unwrap_text := self.iter_unwrap_text(src_opt_id, seg_src.text.clone(), elem.clone())?
-            applied := join(words5(String("Call"), String("IndirectFunctionPointer"), fun_ty.clone(), String("2"), join(words3(f_text, unwrap_text, out_elem.clone()))))
+            mut map_args: Vec<String> = Vec()
+            map_args.push(unwrap_text.clone())
+            applied := join(words3(String("Call"), join(self.indirect_tokens(f_text.clone(), fun_ty.clone(), map_args, out_elem.clone())), out_elem.clone()))
             for item in seg_src.items.clone() {
                 self.setup.push(item)
             }
@@ -12799,7 +13183,7 @@ extend Lowering {
             branch.push(String("1"))
             branch.push(String("Drop 0"))
             self.setup.push(join(branch))
-        } else when kind == "take_while" {
+        } else when kind_code == 6 {
             src_word := self.structs[id].field_types[0].clone()
             src_id := struct_id_of(src_word.clone()).unwrap()
             src_text := self.iter_field_text(recv.text.clone(), id, 0, src_word.clone(), span)
@@ -12813,7 +13197,9 @@ extend Lowering {
             elem_slot := self.allocate(elem.clone())?
             unwrap_text := self.iter_unwrap_text(src_opt_id, seg_src.text.clone(), elem.clone())?
             elem_local := join(words5(String("Local"), num(elem_slot), elem.clone(), num(span.start), num(span.end)))
-            pred_text := join(words5(String("Call"), String("IndirectFunctionPointer"), fun_ty.clone(), String("2"), join(words3(f_text, elem_local, String("Bool")))))
+            mut pred_args: Vec<String> = Vec()
+            pred_args.push(elem_local.clone())
+            pred_text := join(words3(String("Call"), join(self.indirect_tokens(f_text.clone(), fun_ty.clone(), pred_args, String("Bool"))), String("Bool")))
             moved_elem := join(words3(String("Move"), num(elem_slot), elem.clone()))
             some_text := self.iter_some_text(opt_id, moved_elem, enum_ty.clone())?
             done_text := self.iter_field_text(recv.text.clone(), id, 1, String("U64"), span)
@@ -12851,7 +13237,7 @@ extend Lowering {
             outer.push(String("1"))
             outer.push(String("Drop 0"))
             self.setup.push(join(outer))
-        } else when kind == "filter" {
+        } else when kind_code == 3 {
             src_word := self.structs[id].field_types[0].clone()
             src_id := struct_id_of(src_word.clone()).unwrap()
             src_text := self.iter_field_text(recv.text.clone(), id, 0, src_word.clone(), span)
@@ -12865,7 +13251,9 @@ extend Lowering {
             elem_slot := self.allocate(elem.clone())?
             unwrap_text := self.iter_unwrap_text(src_opt_id, seg_src.text.clone(), elem.clone())?
             elem_local := join(words5(String("Local"), num(elem_slot), elem.clone(), num(span.start), num(span.end)))
-            pred_text := join(words5(String("Call"), String("IndirectFunctionPointer"), fun_ty.clone(), String("2"), join(words3(f_text, elem_local, String("Bool")))))
+            mut pred_args: Vec<String> = Vec()
+            pred_args.push(elem_local.clone())
+            pred_text := join(words3(String("Call"), join(self.indirect_tokens(f_text.clone(), fun_ty.clone(), pred_args, String("Bool"))), String("Bool")))
             moved_elem := join(words3(String("Move"), num(elem_slot), elem.clone()))
             some_text := self.iter_some_text(opt_id, moved_elem, enum_ty.clone())?
             mut body_items: Vec<String> = Vec()
@@ -12892,7 +13280,7 @@ extend Lowering {
                 tokens.push(item)
             }
             self.setup.push(join(tokens))
-        } else when kind == "take_first" {
+        } else when kind_code == 4 {
             src_word := self.structs[id].field_types[0].clone()
             src_id := struct_id_of(src_word.clone()).unwrap()
             src_text := self.iter_field_text(recv.text.clone(), id, 0, src_word.clone(), span)
@@ -12926,7 +13314,7 @@ extend Lowering {
             branch.push(String("1"))
             branch.push(String("Drop 0"))
             self.setup.push(join(branch))
-        } else when kind == "skip" {
+        } else when kind_code == 5 {
             src_word := self.structs[id].field_types[0].clone()
             src_id := struct_id_of(src_word.clone()).unwrap()
             src_text := self.iter_field_text(recv.text.clone(), id, 0, src_word.clone(), span)
@@ -12958,7 +13346,7 @@ extend Lowering {
                 self.setup.push(item)
             }
             final_text = seg_final.text.clone()
-        } else when kind == "enumerate" {
+        } else when kind_code == 7 {
             src_word := self.structs[id].field_types[0].clone()
             src_id := struct_id_of(src_word.clone()).unwrap()
             src_text := self.iter_field_text(recv.text.clone(), id, 0, src_word.clone(), span)
@@ -12971,7 +13359,10 @@ extend Lowering {
             f_text := self.iter_field_text(recv.text.clone(), id, 2, fun_ty.clone(), span)
             index_text := self.iter_field_text(recv.text.clone(), id, 1, String("U64"), span)
             unwrap_text := self.iter_unwrap_text(src_opt_id, seg_src.text.clone(), elem.clone())?
-            applied := join(words5(String("Call"), String("IndirectFunctionPointer"), fun_ty.clone(), String("3"), join(words4(f_text, index_text.clone(), unwrap_text, out_elem.clone()))))
+            mut enum_args: Vec<String> = Vec()
+            enum_args.push(index_text.clone())
+            enum_args.push(unwrap_text.clone())
+            applied := join(words3(String("Call"), join(self.indirect_tokens(f_text.clone(), fun_ty.clone(), enum_args, out_elem.clone())), out_elem.clone()))
             for item in seg_src.items.clone() {
                 self.setup.push(item)
             }
@@ -12986,7 +13377,7 @@ extend Lowering {
             branch.push(String("1"))
             branch.push(String("Drop 0"))
             self.setup.push(join(branch))
-        } else when kind == "zip" {
+        } else when kind_code == 8 {
             left_word := self.structs[id].field_types[0].clone()
             left_id := struct_id_of(left_word.clone()).unwrap()
             right_word := self.structs[id].field_types[1].clone()
@@ -13006,7 +13397,10 @@ extend Lowering {
             f_text := self.iter_field_text(recv.text.clone(), id, 2, fun_ty.clone(), span)
             unwrap_left := self.iter_unwrap_text(left_opt_id, seg_left.text.clone(), elem.clone())?
             unwrap_right := self.iter_unwrap_text(right_opt_id, seg_right.text.clone(), elem2.clone())?
-            applied := join(words5(String("Call"), String("IndirectFunctionPointer"), fun_ty.clone(), String("3"), join(words4(f_text, unwrap_left, unwrap_right, out_elem.clone()))))
+            mut zip_args: Vec<String> = Vec()
+            zip_args.push(unwrap_left.clone())
+            zip_args.push(unwrap_right.clone())
+            applied := join(words3(String("Call"), join(self.indirect_tokens(f_text.clone(), fun_ty.clone(), zip_args, out_elem.clone())), out_elem.clone()))
             some_text := self.iter_some_text(opt_id, applied, enum_ty.clone())?
             mut inner: Vec<String> = Vec()
             inner.push(String("IfStatement"))
@@ -13061,10 +13455,10 @@ extend Lowering {
 
     fun iter_collect(mut self, recv: Lowered, base_slot: u64, id: u64, span: ast::Span) -> Result<Lowered, String> {
         parts := self.iter_parts(id)
-        kind := parts[1].clone()
+        kind_code := self.structs[id].layout
         elem := parts[2].clone()
         mut result_elem := elem.clone()
-        when kind == "map" || kind == "enumerate" || kind == "zip" {
+        when kind_code == 2 || kind_code == 7 || kind_code == 8 {
             result_elem = parts[3].clone()
         }
         result_ty := join(words2(String("Vec"), result_elem.clone()))
@@ -13125,9 +13519,6 @@ extend Lowering {
         info := found.unwrap()
         when !info.is_function {
             caps := self.captures_of(info.body, info.names.clone())
-            when !caps.is_empty() {
-                return Result::Err(diagnostic("R0235", info.start, info.end, String("a lambda that captures local variables cannot be stored in a lazy iterator yet"), String("use the eager Vec combinators for captures")))
-            }
             // Learn the result type by lowering the body once with dummy slots, then
             // discard that setup: the registered function re-lowers the body per call.
             setup_before := self.setup.len()
@@ -13148,18 +13539,64 @@ extend Lowering {
             when probed.statement || probed.ty.is_empty() {
                 return Result::Ok(IterFun { text: String(""), ty: String(""), ret: String("") })
             }
+            when !caps.is_empty() {
+                value_text := self.closure_value_text(info.names.clone(), expected_params.clone(), probed.ty.clone(), info.body, ast::Span { start: info.start, end: info.end })?
+                fun_ty2 := self.function_pointer_word(expected_params.clone(), probed.ty.clone())
+                return Result::Ok(IterFun { text: value_text, ty: fun_ty2, ret: probed.ty.clone() })
+            }
             id := self.register_lambda_function(info.names.clone(), expected_params.clone(), probed.ty.clone(), info.body, ast::Span { start: info.start, end: info.end })?
             fun_ty := self.function_pointer_word(expected_params.clone(), probed.ty.clone())
-            text := join(words3(String("FunctionAddress"), num(id), fun_ty.clone()))
+            text := self.function_value_text(id, fun_ty.clone())?
             return Result::Ok(IterFun { text: text, ty: fun_ty, ret: probed.ty.clone() })
         }
         when self.closure_binding(info.function.clone()).is_some() {
-            return Result::Err(diagnostic("R0235", info.start, info.end, String("a closure cannot be stored in a lazy iterator yet"), String("use the eager Vec combinators for captures")))
+            binding_idx := self.closure_binding(info.function.clone()).unwrap()
+            binding := self.closures[binding_idx]
+            setup_before := self.setup.len()
+            mut dummy_slots: Vec<u64> = Vec()
+            mut at: u64 = 0
+            while at < expected_params.len() {
+                dummy_slots.push(self.allocate(expected_params[at].clone())?)
+                at += 1
+            }
+            probed := self.apply_body(binding.names.clone(), binding.body, dummy_slots, expected_params.clone(), String(""), info.start, info.end)?
+            mut kept_setup: Vec<String> = Vec()
+            mut sat: u64 = 0
+            while sat < setup_before {
+                kept_setup.push(self.setup[sat].clone())
+                sat += 1
+            }
+            self.setup = kept_setup
+            when probed.statement || probed.ty.is_empty() {
+                return Result::Ok(IterFun { text: String(""), ty: String(""), ret: String("") })
+            }
+            value_text := self.closure_value_text(binding.names.clone(), expected_params.clone(), probed.ty.clone(), binding.body, ast::Span { start: info.start, end: info.end })?
+            fun_ty := self.function_pointer_word(expected_params.clone(), probed.ty.clone())
+            return Result::Ok(IterFun { text: value_text, ty: fun_ty, ret: probed.ty.clone() })
         }
         when info.function.starts_with("__lambda_") {
             caps := self.lambda_captures(info.function.clone())
             when !caps.is_empty() {
-                return Result::Err(diagnostic("R0235", info.start, info.end, String("a lambda that captures local variables cannot be stored in a lazy iterator yet"), String("use the eager Vec combinators for captures")))
+                found_sig := self.signature_index(info.function.clone())?
+                sig_params := self.signatures[found_sig].params.clone()
+                sig_ret := self.signatures[found_sig].ret.clone()
+                when sig_params.len() != expected_params.len() {
+                    return Result::Err(diagnostic("R0211", info.start, info.end, String("the function does not take the arguments this combinator passes"), String("")))
+                }
+                mut cat: u64 = 0
+                while cat < sig_params.len() {
+                    when sig_params[cat] != expected_params[cat] {
+                        return Result::Err(unsupported("lazy combinator function type"))
+                    }
+                    cat += 1
+                }
+                converted := self.typed_lambda_source(info.function.clone(), sig_params.clone(), info.start, info.end)
+                when converted.is_some() {
+                    src := converted.unwrap()
+                    value_text := self.closure_value_text(src.names.clone(), sig_params.clone(), sig_ret.clone(), src.body, ast::Span { start: info.start, end: info.end })?
+                    fun_ty := self.function_pointer_word(sig_params.clone(), sig_ret.clone())
+                    return Result::Ok(IterFun { text: value_text, ty: fun_ty, ret: sig_ret.clone() })
+                }
             }
         }
         id := self.signature_index(info.function.clone())?
@@ -13188,7 +13625,7 @@ extend Lowering {
             fun_ty.append(ret.clone())
         }
         fun_ty.append(" 0")
-        text := join(words3(String("FunctionAddress"), num(id), fun_ty.clone()))
+        text := self.function_value_text(id, fun_ty.clone())?
         return Result::Ok(IterFun { text: text, ty: fun_ty, ret: ret })
     }
 
@@ -13388,7 +13825,7 @@ extend Lowering {
             field_values.push(fun_value.text.clone())
         }
         adapter_key := self.iter_key(name.clone(), elem.clone(), out_elem.clone(), fun_value.ty.clone())
-        adapter_id := self.mint_iter_struct(adapter_key, field_names, field_types)
+        adapter_id := self.mint_iter_struct(adapter_key, field_names, field_types, iter_kind_code_for(name.clone()))
         recv_name := self.receiver_local_name(receiver)
         when recv_name.is_some() {
             rspan := self.expr_span_of(receiver)

@@ -1,0 +1,13 @@
+// test: run
+// out: 11
+// out: 20
+// A capturing lambda passed where a plain `fun` type is expected escapes as a closure
+// value (a tagged env block): untyped and typed lambdas alike can be handed to a
+// higher-order function, which calls them through the indirect convention.
+fun apply(v: i32, f: fun(i32) -> i32) -> i32 => f(v)
+
+fun main() {
+    limit := 10 as i32
+    echo apply(1, x => x + limit)
+    echo apply(2, (x: i32) => x * limit)
+}

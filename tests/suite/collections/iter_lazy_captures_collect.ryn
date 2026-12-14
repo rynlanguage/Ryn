@@ -1,0 +1,18 @@
+// test: run
+// out: 11
+// out: 12
+// out: 20
+// A capturing lambda stored in a lazy adapter escapes as a closure value: the adapter
+// keeps its tagged env block (code pointer plus the captured values) and calls it
+// through the same indirect convention as any other function pointer.
+fun main() {
+    mut v: Vec<i32> = Vec()
+    v.push(1)
+    v.push(2)
+    limit := 10 as i32
+    lazy := v.iter().map(x => x + limit).collect()
+    echo lazy[0]
+    echo lazy[1]
+    lazy2 := v.iter().map((x: i32) => x * limit).collect()
+    echo lazy2[1]
+}

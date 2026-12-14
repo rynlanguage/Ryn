@@ -6,3 +6,36 @@ pub fun copy(destination: *u8, source: *u8, count: u64) { __mem_copy(destination
 pub fun move_bytes(destination: *u8, source: *u8, count: u64) { __mem_move(destination, source, count) }
 pub fun set(destination: *u8, value: u8, count: u64) { __mem_set(destination, value as u64, count) }
 pub fun prefetch(address: *u8) { __prefetch(address) }
+
+// The host C library (`libc.so.6` on Linux, `ucrtbase.dll` on Windows), loaded per call.
+pub fun c_lib() -> *u8 {
+    mut libc := load_library("libc.so.6")
+    when pointer_is_null(libc) {
+        libc = load_library("ucrtbase.dll")
+    }
+    when pointer_is_null(libc) {
+        libc = load_library("msvcrt.dll")
+    }
+    return libc
+}
+
+// Zeroed heap memory from the C library's `calloc` (null when unavailable).
+pub fun calloc_zero(size: u64) -> *u8 {
+    libc := c_lib()
+    when pointer_is_null(libc) { return 0 as *u8 }
+    fn_calloc := load_symbol(libc, "calloc") as extern "C" fun(u64, u64) -> *u8
+    ptr := fn_calloc(1 as u64, size)
+    unload_library(libc)
+    return ptr
+}
+
+// Frees memory from `calloc_zero` with the C library's `free` (null-safe).
+pub fun free_ptr(ptr: *u8) {
+    when pointer_is_null(ptr) { return }
+    libc := c_lib()
+    when !pointer_is_null(libc) {
+        fn_free := load_symbol(libc, "free") as extern "C" fun(*u8)
+        fn_free(ptr)
+        unload_library(libc)
+    }
+}

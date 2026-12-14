@@ -1,0 +1,11 @@
+// test: fail
+// code: R0235
+// msg: a lambda that captures local variables cannot be used as a plain function value yet
+// A capturing lambda cannot become an `extern "C"` function pointer: there is no env
+// argument in the C convention. Plain (non-capturing) lambdas work there as before.
+fun apply_c(v: i32, f: extern "C" fun(i32) -> i32) -> i32 => f(v)
+
+fun main() {
+    limit := 10 as i32
+    echo apply_c(1, x => x + limit)
+}

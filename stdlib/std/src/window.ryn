@@ -21,6 +21,8 @@
 // false, `closed()` is true) and every other operation is a no-op.
 // Dropping a window closes it and unloads its libraries.
 
+use std::mem
+
 type XOpenDisplayFn = extern "C" fun(*u8) -> *u8
 type XDefaultScreenFn = extern "C" fun(*u8) -> i32
 type XRootWindowFn = extern "C" fun(*u8, i32) -> u64
@@ -125,37 +127,11 @@ pub struct Window {
     pub last_wheel: i32,
 }
 
-fun window_c_lib() -> *u8 {
-    mut libc := load_library("libc.so.6")
-    when pointer_is_null(libc) {
-        libc = load_library("ucrtbase.dll")
-    }
-    when pointer_is_null(libc) {
-        libc = load_library("msvcrt.dll")
-    }
-    return libc
-}
 
-fun window_alloc_zero(size: u64) -> *u8 {
-    libc := window_c_lib()
-    when pointer_is_null(libc) { return 0 as *u8 }
-    fn_calloc := load_symbol(libc, "calloc") as extern "C" fun(u64, u64) -> *u8
-    ptr := fn_calloc(1 as u64, size)
-    unload_library(libc)
-    return ptr
-}
 
-fun window_free_ptr(ptr: *u8) {
-    when pointer_is_null(ptr) { return }
-    libc := window_c_lib()
-    when pointer_is_null(libc) { return }
-    fn_free := load_symbol(libc, "free") as extern "C" fun(*u8)
-    fn_free(ptr)
-    unload_library(libc)
-}
 
 fun window_text(text: str) -> *u8 {
-    buf := window_alloc_zero(text.len() + 1)
+    buf := mem::calloc_zero(text.len() + 1)
     when pointer_is_null(buf) { return buf }
     mut i: u64 = 0
     while i < text.len() {
@@ -202,8 +178,8 @@ fun closed_window(width: u32, height: u32) -> Window {
 fun release_window(window: Window) {
     // done == 2 means close() already released everything.
     when window.done == 2 { return }
-    window_free_ptr(window.keymap)
-    window_free_ptr(window.msg)
+    mem::free_ptr(window.keymap)
+    mem::free_ptr(window.msg)
     when window.backend == 2 {
         when !pointer_is_null(window.lib) {
             destroy_window := load_symbol(window.lib, "DestroyWindow") as WDestroyWindowFn
@@ -261,7 +237,7 @@ fun open_x11(title: str, width: u32, height: u32) -> Window {
     name_buf := window_text(title)
     when !pointer_is_null(name_buf) {
         store_name(dpy, win, name_buf)
-        window_free_ptr(name_buf)
+        mem::free_ptr(name_buf)
     }
     return Window {
         dpy: dpy, lib: lib, win: win, done: 0, backend: 1, lib2: 0 as *u8,
@@ -292,11 +268,11 @@ fun open_win32(title: str, width: u32, height: u32) -> Window {
 
     cls_name := window_text("RynWindowClass")
     win_title := window_text(title)
-    wc := window_alloc_zero(80)
+    wc := mem::calloc_zero(80)
     when pointer_is_null(wc) || pointer_is_null(cls_name) || pointer_is_null(win_title) {
-        window_free_ptr(wc)
-        window_free_ptr(cls_name)
-        window_free_ptr(win_title)
+        mem::free_ptr(wc)
+        mem::free_ptr(cls_name)
+        mem::free_ptr(win_title)
         unload_library(user32)
         unload_library(gdi32)
         return closed_window(width, height)
@@ -323,9 +299,9 @@ fun open_win32(title: str, width: u32, height: u32) -> Window {
         hinst,
         0 as *u8
     )
-    window_free_ptr(wc)
-    window_free_ptr(cls_name)
-    window_free_ptr(win_title)
+    mem::free_ptr(wc)
+    mem::free_ptr(cls_name)
+    mem::free_ptr(win_title)
     when pointer_is_null(hwnd) {
         unload_library(user32)
         unload_library(gdi32)
@@ -400,7 +376,7 @@ extend Window {
         when !pointer_is_null(self.keymap) || self.backend != 1 {
             return
         }
-        buf := window_alloc_zero(256 * 4)
+        buf := mem::calloc_zero(256 * 4)
         when pointer_is_null(buf) {
             return
         }
@@ -492,7 +468,7 @@ extend Window {
 
     fun poll_event_win32(mut self) -> u32 {
         when pointer_is_null(self.msg) {
-            self.msg = window_alloc_zero(48)
+            self.msg = mem::calloc_zero(48)
             when pointer_is_null(self.msg) {
                 return 0
             }
@@ -598,7 +574,7 @@ extend Window {
         trans_msg := load_symbol(self.lib, "TranslateMessage") as WTranslateMessageFn
         disp_msg := load_symbol(self.lib, "DispatchMessageA") as WDispatchMessageFn
         when pointer_is_null(self.msg) {
-            self.msg = window_alloc_zero(48)
+            self.msg = mem::calloc_zero(48)
             when pointer_is_null(self.msg) {
                 return false
             }
@@ -655,7 +631,7 @@ extend Window {
             state_atom := intern(self.dpy, window_text("_NET_WM_STATE") as *u8, 0)
             vert_atom := intern(self.dpy, window_text("_NET_WM_STATE_MAXIMIZED_VERT") as *u8, 0)
             horz_atom := intern(self.dpy, window_text("_NET_WM_STATE_MAXIMIZED_HORZ") as *u8, 0)
-            ev := window_alloc_zero(256)
+            ev := mem::calloc_zero(256)
             when !pointer_is_null(ev) {
                 w_u32(ev, 0, 33 as u32)
                 w_u64(ev, 24, self.dpy as u64)
@@ -668,7 +644,7 @@ extend Window {
                 root := root_window(self.dpy)
                 _ := send_event(self.dpy, root, 0, 524288, ev)
                 flush(self.dpy)
-                window_free_ptr(ev)
+                mem::free_ptr(ev)
             }
         }
     }
@@ -832,7 +808,7 @@ extend Window {
             visual := visual_fn(self.dpy, self.screen as i32)
             depth := depth_fn(self.dpy, self.screen as i32)
             // XDestroyImage frees the image data, so hand it a heap copy, never the caller's buffer.
-            copy := window_alloc_zero(((self.width as u64) * (self.height as u64)) * 4)
+            copy := mem::calloc_zero(((self.width as u64) * (self.height as u64)) * 4)
             when pointer_is_null(copy) {
                 return
             }
@@ -844,7 +820,7 @@ extend Window {
             }
             image := create_image(self.dpy, visual, depth, 2, 0, copy, self.width, self.height, 32, 0)
             when pointer_is_null(image) {
-                window_free_ptr(copy)
+                mem::free_ptr(copy)
                 return
             }
             when self.gc == 0 {
@@ -872,8 +848,8 @@ extend Window {
             when !pointer_is_null(self.lib2) {
                 unload_library(self.lib2)
             }
-            window_free_ptr(self.keymap)
-            window_free_ptr(self.msg)
+            mem::free_ptr(self.keymap)
+            mem::free_ptr(self.msg)
             self.done = 2
             return
         }
@@ -892,8 +868,8 @@ extend Window {
             close_display(self.dpy)
             unload_library(self.lib)
         }
-        window_free_ptr(self.keymap)
-        window_free_ptr(self.msg)
+        mem::free_ptr(self.keymap)
+        mem::free_ptr(self.msg)
         self.done = 2
     }
 }

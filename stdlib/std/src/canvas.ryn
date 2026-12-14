@@ -1,5 +1,6 @@
 // Proste okno 2D i 3D (tekstury, ksztalty, kamera 3D, Z-bufor) przez Win32 GDI.
 use std::math
+use std::mem
 
 pub struct Color {
     pub value: u32,
@@ -205,35 +206,8 @@ pub struct Canvas {
     pub state: *u8,
 }
 
-fun canvas_c_lib() -> *u8 {
-    mut libc := load_library("libc.so.6")
-    when pointer_is_null(libc) {
-        libc = load_library("ucrtbase.dll")
-    }
-    when pointer_is_null(libc) {
-        libc = load_library("msvcrt.dll")
-    }
-    return libc
-}
 
-fun canvas_free_ptr(ptr: *u8) {
-    when pointer_is_null(ptr) { return }
-    libc := canvas_c_lib()
-    when !pointer_is_null(libc) {
-        fn_free := load_symbol(libc, "free") as extern "C" fun(*u8)
-        fn_free(ptr)
-        unload_library(libc)
-    }
-}
 
-fun canvas_alloc_zero(size: u64) -> *u8 {
-    libc := canvas_c_lib()
-    when pointer_is_null(libc) { return 0 as *u8 }
-    fn_calloc := load_symbol(libc, "calloc") as extern "C" fun(u64, u64) -> *u8
-    ptr := fn_calloc(1 as u64, size)
-    unload_library(libc)
-    return ptr
-}
 
 fun c_u16(p: *u8, off: u64, v: u16) {
     slot := (p as u64 + off) as *u16
@@ -266,7 +240,7 @@ fun c_read_i32(p: *u8, off: u64) -> i32 {
 }
 
 fun c_text(text: str) -> *u8 {
-    buf := canvas_alloc_zero(text.len() + 1)
+    buf := mem::calloc_zero(text.len() + 1)
     when pointer_is_null(buf) { return buf }
     mut i: u64 = 0
     while i < text.len() {
@@ -313,17 +287,17 @@ fun open_x11_canvas(title: str, width: i32, height: i32, scale: i32) -> Canvas {
     name_buf := c_text(title)
     when !pointer_is_null(name_buf) {
         store_name(dpy, win, name_buf)
-        canvas_free_ptr(name_buf)
+        mem::free_ptr(name_buf)
     }
-    fb := canvas_alloc_zero(((width * height) as u64) * 4)
-    zb := canvas_alloc_zero(((width * height) as u64) * 4)
-    bmi := canvas_alloc_zero(44 as u64)
-    s := canvas_alloc_zero(192 as u64)
+    fb := mem::calloc_zero(((width * height) as u64) * 4)
+    zb := mem::calloc_zero(((width * height) as u64) * 4)
+    bmi := mem::calloc_zero(44 as u64)
+    s := mem::calloc_zero(192 as u64)
     when pointer_is_null(fb) || pointer_is_null(zb) || pointer_is_null(s) {
-        canvas_free_ptr(fb)
-        canvas_free_ptr(zb)
-        canvas_free_ptr(bmi)
-        canvas_free_ptr(s)
+        mem::free_ptr(fb)
+        mem::free_ptr(zb)
+        mem::free_ptr(bmi)
+        mem::free_ptr(s)
         close_display := load_symbol(lib, "XCloseDisplay") as extern "C" fun(*u8) -> i32
         close_display(dpy)
         unload_library(lib)
@@ -360,10 +334,10 @@ fun release_canvas(canvas: Canvas) {
             close_display(dpy)
             unload_library(lib)
         }
-        canvas_free_ptr(c_read_u64(s, 24) as *u8)
-        canvas_free_ptr(c_read_u64(s, 120) as *u8)
-        canvas_free_ptr(c_read_u64(s, 32) as *u8)
-        canvas_free_ptr(s)
+        mem::free_ptr(c_read_u64(s, 24) as *u8)
+        mem::free_ptr(c_read_u64(s, 120) as *u8)
+        mem::free_ptr(c_read_u64(s, 32) as *u8)
+        mem::free_ptr(s)
         return
     }
     fb := c_read_u64(s, 24) as *u8
@@ -372,13 +346,13 @@ fun release_canvas(canvas: Canvas) {
     user32 := c_read_u64(s, 48) as *u8
     gdi32 := c_read_u64(s, 56) as *u8
     zb := c_read_u64(s, 120) as *u8
-    canvas_free_ptr(fb)
-    canvas_free_ptr(zb)
-    canvas_free_ptr(bmi)
-    canvas_free_ptr(msg)
+    mem::free_ptr(fb)
+    mem::free_ptr(zb)
+    mem::free_ptr(bmi)
+    mem::free_ptr(msg)
     when !pointer_is_null(gdi32) { unload_library(gdi32) }
     when !pointer_is_null(user32) { unload_library(user32) }
-    canvas_free_ptr(s)
+    mem::free_ptr(s)
 }
 
 extend Canvas {
@@ -405,7 +379,7 @@ extend Canvas {
 
         cls_name := c_text("RynCanvasClass")
         win_title := c_text(title)
-        wc := canvas_alloc_zero(80 as u64)
+        wc := mem::calloc_zero(80 as u64)
         c_u32(wc, 0, 80 as u32)
         c_u32(wc, 4, 3 as u32)
         c_u64(wc, 8, def_proc as u64)
@@ -430,9 +404,9 @@ extend Canvas {
             hinst,
             0 as *u8
         )
-        canvas_free_ptr(wc)
-        canvas_free_ptr(cls_name)
-        canvas_free_ptr(win_title)
+        mem::free_ptr(wc)
+        mem::free_ptr(cls_name)
+        mem::free_ptr(win_title)
         when pointer_is_null(hwnd) {
             unload_library(gdi32)
             unload_library(user32)
@@ -440,21 +414,21 @@ extend Canvas {
         }
         show_win(hwnd, 5)
 
-        bmi := canvas_alloc_zero(44 as u64)
+        bmi := mem::calloc_zero(44 as u64)
         c_u32(bmi, 0, 40 as u32)
         c_i32(bmi, 4, width)
         c_i32(bmi, 8, 0 - height)
         c_u16(bmi, 12, 1 as u16)
         c_u16(bmi, 14, 32 as u16)
 
-        fb := canvas_alloc_zero(((width * height) as u64) * 4)
-        zb := canvas_alloc_zero(((width * height) as u64) * 4)
-        msg := canvas_alloc_zero(64 as u64)
+        fb := mem::calloc_zero(((width * height) as u64) * 4)
+        zb := mem::calloc_zero(((width * height) as u64) * 4)
+        msg := mem::calloc_zero(64 as u64)
 
         // state layout (128 bytes):
         // 0: hwnd, 8: width/height, 16: win_w/win_h, 24: fb, 32: bmi, 40: msg, 48: user32, 56: gdi32
         // 64: is_win, 72: peek_msg, 80: trans_msg, 88: disp_msg, 96: get_dc, 104: rel_dc, 112: stretch_di, 120: zbuffer
-        s := canvas_alloc_zero(192 as u64)
+        s := mem::calloc_zero(192 as u64)
         c_u64(s, 0, hwnd as u64)
         c_i32(s, 8, width)
         c_i32(s, 12, height)
@@ -729,7 +703,7 @@ extend Canvas {
             visual := visual_fn(dpy, screen)
             depth := depth_fn(dpy, screen)
             // XDestroyImage frees the image data, so hand it a heap copy.
-            copy := canvas_alloc_zero(((wpx as u64) * (hpx as u64)) * 4)
+            copy := mem::calloc_zero(((wpx as u64) * (hpx as u64)) * 4)
             when !pointer_is_null(copy) {
                 mut ci: u64 = 0
                 total := (wpx as u64) * (hpx as u64)
@@ -749,7 +723,7 @@ extend Canvas {
                     destroy_image(image)
                     flush(dpy)
                 } else {
-                    canvas_free_ptr(copy)
+                    mem::free_ptr(copy)
                 }
             }
             return
