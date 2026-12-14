@@ -129,7 +129,9 @@ Useful options: `--release` (outputs go to `build/release`), `-o/--output <path>
 - Control flow: `when`/`else when`/`else` as statements and as values, `while`, `for i in start..end`
   and `start..=end`, `for item in vec`, `break`, `continue`, `defer { ... }`.
 - `struct` data with `extend` methods (`self`, `mut self`, associated functions and constants),
-  `shape` contracts with generic bounds, `#[derive(Clone, Eq, Hash)]`, operator overloading through
+  `Self` as the extended type in signatures and literals, fields with default values
+  (`x: i32 = 0`, used when a literal omits the field), `shape` contracts with generic bounds,
+  `#[derive(Clone, Eq, Hash, Default)]`, operator overloading through
   `add`/`sub`/`mul`/`div`/`rem`, and `#[drop(f)] destructors for move-only resource handles.
 - `enum` with unit and tuple payloads, exhaustive `choose` with literal, tuple, struct, nested and
   binding patterns.

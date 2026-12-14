@@ -202,6 +202,7 @@ pub struct StructFieldDef {
     pub ty: u64,
     pub public: bool,
     pub span: Span,
+    pub default: Option<u64>,
 }
 
 pub struct StructDef {
@@ -602,8 +603,13 @@ extend Decoder {
         ty := self.type_name()?
         public := self.boolean()?
         span := self.span()?
+        has_default := self.boolean()?
+        mut default: Option<u64> = Option::None
+        when has_default {
+            default = Option::Some(self.expression()?)
+        }
         index := self.struct_fields.len()
-        self.struct_fields.push(StructFieldDef { name: name, ty: ty, public: public, span: span })
+        self.struct_fields.push(StructFieldDef { name: name, ty: ty, public: public, span: span, default: default })
         return Result::Ok(index)
     }
 
@@ -1540,6 +1546,10 @@ extend Writer {
         self.type_name(field.ty)
         self.boolean(field.public)
         self.span(field.span)
+        self.boolean(field.default.is_some())
+        when field.default.is_some() {
+            self.expression(field.default.unwrap())
+        }
     }
 
     fun enum_list(mut self, items: Vec<u64>) {

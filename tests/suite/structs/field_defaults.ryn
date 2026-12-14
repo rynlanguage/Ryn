@@ -1,0 +1,51 @@
+// test: run
+// out: 800
+// out: 600
+// out: hi
+// out: 800
+// out: 10
+// out: yo
+// out: 1
+// out: 5
+// out: 2
+// out: 9
+// out: 0
+// out: 800
+// out: hi
+// exit: 0
+// A field may declare a default value; a literal that omits the field uses it (explicit values win),
+// in ordinary and in constant contexts, and `#[derive(Default)]` keeps declared defaults.
+struct Config {
+    width: i32 = 800,
+    height: i32 = 600,
+    title: String = String("hi"),
+}
+struct Point {
+    x: i32,
+    y: i32 = 5,
+}
+#[derive(Default)]
+struct DConf {
+    w: i32 = 9,
+    h: i32,
+}
+const C0: Config = Config {}
+fun main() {
+    a := Config {}
+    echo a.width
+    echo a.height
+    echo a.title
+    b := Config { height: 10, title: String("yo") }
+    echo b.width
+    echo b.height
+    echo b.title
+    p := Point { x: 1 }
+    echo p.x
+    echo p.y
+    echo Point { x: 1, y: 2 }.y
+    d := DConf::default()
+    echo d.w
+    echo d.h
+    echo C0.width
+    echo C0.title
+}

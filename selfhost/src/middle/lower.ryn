@@ -166,6 +166,7 @@ pub struct StructInfo {
     field_names: Vec<String>,
     field_types: Vec<String>,
     field_public: Vec<u64>,
+    field_defaults: Vec<u64>,
     repr_c: u64,
     derives_clone: u64,
     derives_hash: u64,
@@ -4876,6 +4877,31 @@ extend Lowering {
                     missing += 1
                     continue
                 }
+                mut deflt := 18446744073709551615 as u64
+                when missing < self.structs[id].field_defaults.len() {
+                    deflt = self.structs[id].field_defaults[missing]
+                }
+                when deflt != (18446744073709551615 as u64) {
+                    field_ty := self.structs[id].field_types[missing].clone()
+                    value_result := self.moved_expression(deflt, field_ty.clone())
+                    when value_result.is_err() {
+                        return Result::Err(value_result.unwrap_err())
+                    }
+                    value := value_result.unwrap()
+                    when value.ty != field_ty {
+                        mismatch := field_type_error(self.structs[id].field_names[missing].clone(), field_ty.clone(), value.ty.clone(), span)
+                        when mismatch.is_some() {
+                            return Result::Err(mismatch.unwrap())
+                        }
+                        return Result::Err(unsupported("structure field type"))
+                    }
+                    tokens.push(num(missing))
+                    tokens.push(value.text)
+                    written_count += 1
+                    initialized.set(missing, true)
+                    missing += 1
+                    continue
+                }
                 return Result::Err(missing_field_error(self.structs[id].field_names[missing].clone(), name, span.start, span.end))
             }
             missing += 1
@@ -8889,6 +8915,7 @@ extend Lowering {
             mut field_names: Vec<String> = Vec()
             mut field_types: Vec<String> = Vec()
             mut field_public: Vec<u64> = Vec()
+            mut field_defaults: Vec<u64> = Vec()
             mut field_position: u64 = 0
             first_edge := edge_targets.len()
             while field_position < definition.fields.len() {
@@ -8927,6 +8954,11 @@ extend Lowering {
                     public = 1
                 }
                 field_public.push(public)
+                mut deflt: u64 = 18446744073709551615
+                when field.default.is_some() {
+                    deflt = field.default.unwrap()
+                }
+                field_defaults.push(deflt)
                 field_position += 1
             }
             struct_names.push(definition.name.clone())
@@ -8945,7 +8977,7 @@ extend Lowering {
                     self.report(destructor_layout_error(definition.span.start, definition.span.end))?
                 }
             }
-            structs.push(StructInfo { name: definition.name, field_names: field_names, field_types: field_types, field_public: field_public, repr_c: repr, derives_clone: clone_flag, derives_hash: hash_flag, drop_name: drop_name, module_path: definition.module_path.clone(), public: definition.public, layout: layout_options(definition.derives.clone()) })
+            structs.push(StructInfo { name: definition.name, field_names: field_names, field_types: field_types, field_public: field_public, field_defaults: field_defaults, repr_c: repr, derives_clone: clone_flag, derives_hash: hash_flag, drop_name: drop_name, module_path: definition.module_path.clone(), public: definition.public, layout: layout_options(definition.derives.clone()) })
             struct_index += 1
         }
         for cycle in struct_cycle_errors(struct_names, struct_first, struct_edge_count, edge_targets, edge_starts, edge_ends) {
@@ -11318,7 +11350,7 @@ extend Lowering {
         when !self.struct_index.contains_key(name.clone()) {
             self.struct_index.insert(name.clone(), self.structs.len())
         }
-        self.structs.push(StructInfo { name: name, field_names: field_names, field_types: field_types, field_public: flags, repr_c: 0, derives_clone: 0, derives_hash: 0, drop_name: String(""), module_path: String(""), public: true, layout: 0 })
+        self.structs.push(StructInfo { name: name, field_names: field_names, field_types: field_types, field_public: flags, field_defaults: Vec(), repr_c: 0, derives_clone: 0, derives_hash: 0, drop_name: String(""), module_path: String(""), public: true, layout: 0 })
         return id
     }
 
@@ -13045,7 +13077,7 @@ extend Lowering {
             publics.push(0)
             field_at += 1
         }
-        self.structs.push(StructInfo { name: key, field_names: field_names, field_types: field_types, field_public: publics, repr_c: 0, derives_clone: 0, derives_hash: 0, drop_name: String(""), module_path: self.module.clone(), public: false, layout: layout })
+        self.structs.push(StructInfo { name: key, field_names: field_names, field_types: field_types, field_public: publics, field_defaults: Vec(), repr_c: 0, derives_clone: 0, derives_hash: 0, drop_name: String(""), module_path: self.module.clone(), public: false, layout: layout })
         return self.structs.len() - 1
     }
 

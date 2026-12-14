@@ -1,0 +1,5 @@
+// test: fail
+// code: R0230
+// `Self` is only a type inside an `extend` block; elsewhere it is an unknown type.
+fun f() -> Self => Self {}
+fun main() { echo 1 }

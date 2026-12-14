@@ -1,0 +1,31 @@
+// test: run
+// out: 0
+// out: 1
+// out: 42
+// out: 0
+// out: false
+// exit: 0
+// `Self` inside an `extend` block is the extended type: in return and parameter types and in literals.
+struct Counter {
+    value: i32,
+}
+extend Counter {
+    pub fun new() -> Self => Self { value: 0 }
+    pub fun with_value(v: i32) -> Self => Self { value: v }
+    pub fun bumped(self) -> Self => Self { value: self.value + 1 }
+    pub fun same(self, other: Self) -> bool => self.value == other.value
+    pub fun reset(mut self) -> Self {
+        self.value = 0
+        return Self { value: self.value }
+    }
+}
+fun main() {
+    mut c := Counter::new()
+    echo c.value
+    c = c.bumped()
+    echo c.value
+    c = Counter::with_value(41)
+    echo c.bumped().value
+    echo c.reset().value
+    echo c.same(Counter::with_value(41))
+}

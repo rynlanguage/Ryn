@@ -120,7 +120,8 @@ struct FieldTemplate {
     ty: u64,
     public: bool,
     start: u64,
-    end: u64
+    end: u64,
+    default_code: String
 }
 
 struct VariantTemplate {
@@ -192,6 +193,8 @@ struct Parser {
     tuple_type_structs: Vec<String>,
     templates: Vec<Template>,
     template_fields: Vec<FieldTemplate>,
+    // The owner type of the `extend` block being parsed ("" outside one): `Self` in types and literals is this type.
+    extend_owner: String,
     template_variants: Vec<VariantTemplate>,
     generic_struct_templates: Map<String, u64>,
     generic_struct_keys: Map<String, String>,
@@ -1275,6 +1278,12 @@ extend Parser {
             fields.append(self.encode_type(resolved))
             fields.append(enc_bool(field.public))
             fields.append(enc_span(field.start, field.end))
+            when field.default_code.is_empty() {
+                fields.append(enc_bool(false))
+            } else {
+                fields.append(enc_bool(true))
+                fields.append(field.default_code.clone())
+            }
             item += 1
         }
         mut out := String("\n")
@@ -1495,6 +1504,7 @@ extend Parser {
                 encoded.append(self.encode_type(field))
                 encoded.append(enc_bool(false))
                 encoded.append(enc_span(start, end))
+                encoded.append(enc_bool(false))
                 index += 1
             }
             mut out := String("\n")
@@ -1524,6 +1534,7 @@ extend Parser {
             encoded.append(self.encode_type(bool_ty))
             encoded.append(enc_bool(false))
             encoded.append(enc_span(start, end))
+            encoded.append(enc_bool(false))
             mut out := String("\n")
             out.append(enc_str(name.clone()))
             out.append(enc_uint(0))
@@ -1740,6 +1751,9 @@ extend Parser {
                 internal = self.result_specialization(value, error, start, end)
             }
             return Result::Ok(self.named_type(Ty::NAMED, internal, start, end))
+        }
+        when name == "Self" && !self.extend_owner.is_empty() {
+            return Result::Ok(self.named_type(Ty::NAMED, self.extend_owner.clone(), start, end))
         }
         when self.type_bindings.contains_key(name.clone()) {
             return Result::Ok(self.type_bindings.get(name).unwrap())
@@ -2249,10 +2263,13 @@ extend Parser {
             as_shape = enc_some(enc_str(self.qualified_declaration_name(shape_ident.text)))
         }
         self.expect(lexer::Tk::LBRACE, "expected `{` after the extend type")?
+        saved_owner := self.extend_owner.clone()
+        self.extend_owner = type_name.clone()
         mut methods := String()
         mut method_count: u64 = 0
         mut constants := String()
         mut constant_count: u64 = 0
+        mut member_error: Option<lexer::Diag> = Option::None
         while self.peek_kind() != lexer::Tk::RBRACE && self.peek_kind() != lexer::Tk::EOF {
             member_public := self.consume_if(lexer::Tk::PUB)
             when self.peek_kind() == lexer::Tk::FUN {
@@ -2262,8 +2279,13 @@ extend Parser {
                 constants.append(self.constant_def(member_public, type_name.clone())?)
                 constant_count += 1
             } else {
-                return Result::Err(self.error("expected `fun` or `const` inside `extend`"))
+                member_error = Option::Some(self.error("expected `fun` or `const` inside `extend`"))
+                break
             }
+        }
+        self.extend_owner = saved_owner
+        when member_error.is_some() {
+            return Result::Err(member_error.unwrap())
         }
         end := (self.expect(lexer::Tk::RBRACE, "expected `}` after extend members")?).end
         methods.append(constants)
@@ -2395,8 +2417,11 @@ extend Parser {
         replay.push(lexer::Token { kind: lexer::Tk::EOF, start: last.start, end: last.end, text: 0, value: 0 })
         self.tokens = replay
         self.at = 0
+        saved_owner := self.extend_owner.clone()
+        self.extend_owner = internal.clone()
         receiver := self.named_type(Ty::NAMED, internal.clone(), 0, 0)
         result := self.instantiate_members(receiver, internal.clone())
+        self.extend_owner = saved_owner
         self.tokens = saved_tokens
         self.at = saved_at
         self.type_bindings = saved_bindings
@@ -2855,18 +2880,26 @@ extend Parser {
         }
     }
 
-    // Parses `pub? name: Type` into `template_fields`.
+    // Parses `pub? name: Type (= expression)?` into `template_fields`. The optional default expression is kept
+    // in its encoded form; a literal that omits the field lowers that expression instead.
     fun struct_field(mut self) -> Result<bool, lexer::Diag> {
         field_public := self.consume_if(lexer::Tk::PUB)
         field_name := self.ident("expected field name")?
         self.expect(lexer::Tk::COLON, "expected `:` after field name")?
         ty := self.type_name()?
+        mut default_code := String()
+        when self.peek_kind() == lexer::Tk::EQUAL {
+            self.skip()
+            value := self.expression(0)?
+            default_code = value.code
+        }
         self.template_fields.push(FieldTemplate {
             name: field_name.text,
             ty: ty,
             public: field_public,
             start: field_name.start,
-            end: field_name.end
+            end: field_name.end,
+            default_code: default_code
         })
         return Result::Ok(true)
     }
@@ -2945,6 +2978,12 @@ extend Parser {
             fields.append(self.encode_type(field.ty))
             fields.append(enc_bool(field.public))
             fields.append(enc_span(field.start, field.end))
+            when field.default_code.is_empty() {
+                fields.append(enc_bool(false))
+            } else {
+                fields.append(enc_bool(true))
+                fields.append(field.default_code.clone())
+            }
             item += 1
         }
         mut out := String("\n")
@@ -5299,6 +5338,9 @@ extend Parser {
             when !self.closing_consumed {
                 end = (self.expect(lexer::Tk::RBRACE, "expected `}` after structure literal")?).end
             }
+            when name == "Self" && !self.extend_owner.is_empty() {
+                name = self.extend_owner.clone()
+            }
             mut code := word("Struct")
             code.append(enc_str(name))
             code.append(enc_list(fields.count, fields.code))
@@ -5712,8 +5754,18 @@ extend Parser {
                 fields = self.struct_literal_fields(true)?
             }
             end := (self.expect(lexer::Tk::RBRACE, "expected `}` after structure literal")?).end
+            mut full_name := join(path, "::")
+            when full_name == "Self" && !self.extend_owner.is_empty() {
+                full_name = self.extend_owner.clone()
+            } else when full_name.starts_with("Self::") && !self.extend_owner.is_empty() {
+                mut rest := full_name.clone()
+                rest = rest.slice(6 as u64, rest.len() - 6)
+                full_name = self.extend_owner.clone()
+                full_name.append("::")
+                full_name.append(rest)
+            }
             mut code := word("Struct")
-            code.append(enc_str(join(path, "::")))
+            code.append(enc_str(full_name))
             code.append(enc_list(fields.count, fields.code))
             code.append(enc_span(start, end))
             return Result::Ok(plain_expr(code, start, end))
@@ -6199,6 +6251,7 @@ pub fun parse(source: String, recovering: bool) -> String {
         tuple_type_structs: Vec<String>(),
         templates: Vec<Template>(),
         template_fields: Vec<FieldTemplate>(),
+        extend_owner: String(""),
         template_variants: Vec<VariantTemplate>(),
         generic_struct_templates: Map<String, u64>(),
         generic_struct_keys: Map<String, String>(),

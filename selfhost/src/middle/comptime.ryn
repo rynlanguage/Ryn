@@ -1214,7 +1214,7 @@ extend Comptime {
                     init = Option::Some(candidate)
                 }
             }
-            when init.is_none() {
+            when init.is_none() && declared.default.is_none() {
                 mut message := String("field `")
                 message.append(declared.name.clone())
                 message.append("` of `")
@@ -1222,10 +1222,17 @@ extend Comptime {
                 message.append("` has no value")
                 return Result::Err(ct_error("R0464", message, span))
             }
-            record := self.inits[init.unwrap()]
-            value := self.expression(record.value)?
+            mut value: u64 = 0
+            when init.is_some() {
+                record := self.inits[init.unwrap()]
+                value = self.expression(record.value)?
+                value = self.coerce(value, declared.ty, record.span)?
+            } else {
+                raw := self.expression(declared.default.unwrap())?
+                value = self.coerce(raw, declared.ty, declared.span)?
+            }
             names.push(declared.name.clone())
-            items.push(self.coerce(value, declared.ty, record.span)?)
+            items.push(value)
         }
         mut made := ct_blank(7)
         made.text = name
@@ -3455,10 +3462,13 @@ extend Comptime {
                     mut inits: Vec<u64> = Vec()
                     for field in definition.fields.clone() {
                         declared := self.program.struct_fields[field]
-                        value := self.default_value(declared.ty, declared.span)?
-                        init := self.inits.len()
-                        self.inits.push(ast::FieldInit { name: declared.name.clone(), value: value, span: declared.span })
-                        inits.push(init)
+                        // A field with its own default keeps it; the literal fills it from the declaration.
+                        when declared.default.is_none() {
+                            value := self.default_value(declared.ty, declared.span)?
+                            init := self.inits.len()
+                            self.inits.push(ast::FieldInit { name: declared.name.clone(), value: value, span: declared.span })
+                            inits.push(init)
+                        }
                     }
                     literal := self.push_expr(ast::ExprTree::StructLit(definition.name.clone(), inits, zero))
                     result_type := self.push_type(ast::TypeTree::NamedTy(definition.name.clone(), zero))

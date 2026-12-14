@@ -4,6 +4,19 @@ All notable changes to Ryn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses a `0.x` version
 sequence: minor releases may change language details while the compiler is pre-1.0.
 
+## [Unreleased]
+
+### Added
+
+- `Self` inside an `extend` block is the extended type: usable in method signatures
+  (parameters and results) and in structure literals (`Self { ... }`), including in generic
+  `extend<T>` blocks, where it is the instantiated type. Outside an `extend` block `Self`
+  remains an unknown type (`R0230`).
+- Structure fields may declare a default value (`x: i32 = 0`): a literal that omits the
+  field uses the default expression (explicit initializers and `..base` spread win over
+  it), in ordinary and constant contexts, and `#[derive(Default)]` keeps declared defaults
+  instead of zeroing those fields. A field without a default is still required.
+
 ## [0.1.25] — 2026-12-14 — deeper inlining and hoisted loop vectors
 
 ### Changed

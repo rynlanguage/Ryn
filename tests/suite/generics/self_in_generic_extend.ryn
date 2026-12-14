@@ -1,0 +1,17 @@
+// test: run
+// out: 7
+// out: 9
+// exit: 0
+// `Self` in a generic `extend` is the instantiated structure type.
+struct Stack<T> {
+    top: T,
+    count: u64,
+}
+extend<T> Stack<T> {
+    pub fun replace(self, v: T) -> Self => Self { top: v, count: self.count }
+}
+fun main() {
+    s := Stack::<i32> { top: 7, count: 1 }
+    echo s.top
+    echo s.replace(9).top
+}

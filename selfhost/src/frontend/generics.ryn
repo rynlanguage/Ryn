@@ -227,6 +227,7 @@ struct StructNode {
     raw: String,
     field_names: Vec<String>,
     field_types: Vec<u64>,
+    field_defaults: Vec<String>,
     start: u64,
     end: u64
 }
@@ -986,6 +987,7 @@ extend Tree {
             raw: String(),
             field_names: Vec<String>(),
             field_types: Vec<u64>(),
+            field_defaults: Vec<String>(),
             start: 0,
             end: 0
         }
@@ -998,6 +1000,14 @@ extend Tree {
             self.boolean()
             self.uint()
             self.uint()
+            has_default := self.boolean()
+            mut def_raw := String("")
+            when has_default {
+                dstart := self.at
+                self.decode_expr()
+                def_raw = self.text.slice(dstart, self.at)
+            }
+            definition.field_defaults.push(def_raw)
             index += 1
         }
         self.boolean()
@@ -2049,6 +2059,7 @@ extend Tree {
                 raw.append(self.encode_type(field))
                 raw.append(enc_bool(false))
                 raw.append(enc_span(start, end))
+                raw.append(enc_bool(false))
                 names.push(field_name)
                 index += 1
             }
@@ -2064,6 +2075,7 @@ extend Tree {
                 raw: raw,
                 field_names: names,
                 field_types: fields,
+                field_defaults: Vec<String>(),
                 start: start,
                 end: end
             })
