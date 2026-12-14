@@ -8,6 +8,10 @@ sequence: minor releases may change language details while the compiler is pre-1
 
 ### Added
 
+- Iterators work in `for` loops and drain with `count()`: `for x in v.iter().map(f) { ... }`
+  pulls the iterator per iteration (consuming it, with `break` leaving the rest unread), and
+  `it.count()` counts what remains. Lowered as a `While` over the same `next()` segment the
+  adapters use, so lazy adapters compose with loops exactly as with `collect()`.
 - `std::window` (`stdlib/std/src/window.ryn`): one window API on Linux (X11) and
   Windows (Win32) — `open`, `is_open`, `closed`, `key_pressed`, `wait_key`,
   `poll_event` (chars, wheel, resizes, destroy), `present_pixels`, `mouse_pos`,
@@ -63,7 +67,7 @@ sequence: minor releases may change language details while the compiler is pre-1
   `vec_combinators_nested_in_lambda_body` in `tests/suite/collections/`, plus the
   `R0212`/`R0240`/`R0211` negatives next to them, `iter_lazy_adapters_collect` with its `R0235`
   negative, and the closure escape `R0235` negative. The suite inventory count is set to the actual
-  797 entries (784 before these changes; the pinned 744 was stale).
+  799 entries (784 before these changes; the pinned 744 was stale).
 
 ## [0.1.21] — 2026-12-10 — Fix `sync_shadows` clobbering `RAX` on `&raw mut` call arguments
 

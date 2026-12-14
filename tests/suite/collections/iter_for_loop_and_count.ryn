@@ -1,0 +1,42 @@
+// test: run
+// out: 120
+// out: 3
+// out: 0
+// out: 20
+// out: 30
+// out: 10
+// out: 20
+// `for x in iterator` pulls the iterator (consuming it), `break` leaves the
+// loop with the remaining elements unread, and `count()` drains what is left.
+fun double(x: i32) -> i32 => x * 2
+
+fun is_big(x: i32) -> bool => x > 15 as i32
+
+fun main() {
+    mut v: Vec<i32> = Vec()
+    v.push(10)
+    v.push(20)
+    v.push(30)
+    mut total := 0 as i32
+    for x in v.iter().map(double) {
+        total += x
+    }
+    echo total
+    echo v.iter().count()
+    mut tw := v.iter().take_while(is_big)
+    mut seen: Vec<i32> = Vec()
+    for x in tw {
+        seen.push(x)
+    }
+    echo seen.len()
+    for x in v.iter().filter(is_big) {
+        echo x
+    }
+    mut it := v.iter()
+    for x in it {
+        echo x
+        when x == 20 {
+            break
+        }
+    }
+}

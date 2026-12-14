@@ -11880,6 +11880,10 @@ extend Lowering {
         }
         collection_span := expr_span(self.program.exprs[collection])
         lowered := self.moved_expression(collection, String(""))?
+        foreach_iter_id := struct_id_of(lowered.ty.clone())
+        when foreach_iter_id.is_some() && self.structs[foreach_iter_id.unwrap()].name.starts_with("$RynIter|") {
+            return self.foreach_iterator_statement(name, name_span, lowered, foreach_iter_id.unwrap(), collection_span, body)
+        }
         mut item_ty := String("")
         mut length := String("")
         mut take := String("")
@@ -11969,6 +11973,71 @@ extend Lowering {
         tokens.push(String("Integer 0 U64"))
         tokens.push(length)
         tokens.push(String("0"))
+        tokens.push(num(body_block.items.len()))
+        for item in body_block.items {
+            tokens.push(item)
+        }
+        scope_drop := self.owned_drop(visible_before)
+        self.visible = visible_before
+        mut items: Vec<String> = Vec()
+        items.push(join(words6(String("Let"), num(vector_slot), lowered.ty.clone(), lowered.text, num(collection_span.start), num(collection_span.end))))
+        items.push(join(tokens))
+        items.push(scope_drop)
+        self.statements.push(join(block_of(items)))
+        return Result::Ok(false)
+    }
+
+    // `for name in iterator`: the iterator is moved into a hidden local and pulled by a
+    // `While` whose setup runs one `next()` step per test; the item is the unwrapped value.
+    fun foreach_iterator_statement(mut self, name: String, name_span: ast::Span, lowered: Lowered, iter_id: u64, collection_span: ast::Span, body: Vec<u64>) -> Result<bool, String> {
+        parts := self.iter_parts(iter_id)
+        kind := parts[1].clone()
+        mut item_ty := parts[2].clone()
+        when kind == "map" || kind == "enumerate" || kind == "zip" {
+            item_ty = parts[3].clone()
+        }
+        vector_slot := self.allocate(lowered.ty.clone())?
+        item_slot := self.allocate(item_ty.clone())?
+        view := join(words5(String("Local"), num(vector_slot), lowered.ty.clone(), num(collection_span.start), num(collection_span.end)))
+        visible_before := self.visible
+        self.declare(Local { name: String(" sequence"), slot: vector_slot, ty: lowered.ty.clone(), mutable: false })
+        seg := self.iter_next_segment(Lowered { text: view.clone(), ty: lowered.ty.clone() }, vector_slot, iter_id, collection_span)?
+        opt_id := self.option_index(item_ty.clone())?
+        unwrap_text := self.iter_unwrap_text(opt_id, seg.text.clone(), item_ty.clone())?
+        item_let := join(words6(String("Let"), num(item_slot), item_ty.clone(), unwrap_text, num(name_span.start), num(name_span.end)))
+        self.loop_depth += 1
+        self.loop_floors.push(self.visible)
+        self.loop_frames.push(self.frame_marks.len())
+        self.commit_moves()
+        loop_before := self.moved_names.clone()
+        loop_borrows := self.borrows.clone()
+        loop_origins := self.origins.clone()
+        outer_breaks := self.break_moves.clone()
+        outer_continues := self.continue_moves.clone()
+        self.break_moves = Vec()
+        self.continue_moves = Vec()
+        body_block := self.block_with(item_let, name, item_slot, item_ty.clone(), body)?
+        self.borrows = self.join_borrows(loop_borrows, true, self.borrows.clone(), true)
+        self.origins = self.join_branch_origins(loop_origins, true, self.origins.clone(), true)
+        loop_error := self.loop_move_error(loop_before.clone(), body_block.falls, self.continue_moves.clone())
+        when loop_error.is_some() {
+            return Result::Err(loop_error.unwrap())
+        }
+        exits := self.visible_moves(self.break_moves.clone())
+        self.break_moves = outer_breaks
+        self.continue_moves = outer_continues
+        self.moved_names = union_moves(loop_before, exits)
+        self.loop_frames.pop()
+        self.loop_floors.pop()
+        self.loop_depth -= 1
+        cond := self.iter_is_some_text(opt_id, seg.text.clone())
+        mut tokens: Vec<String> = Vec()
+        tokens.push(String("While"))
+        tokens.push(num(seg.items.len()))
+        for seg_item in seg.items.clone() {
+            tokens.push(seg_item)
+        }
+        tokens.push(cond)
         tokens.push(num(body_block.items.len()))
         for item in body_block.items {
             tokens.push(item)
@@ -13000,6 +13069,36 @@ extend Lowering {
                 return self.iter_next(recv2.clone(), slot, id, span)
             }
             return self.iter_collect(recv2.clone(), slot, id, span)
+        }
+        when name == "count" {
+            when !arguments.is_empty() {
+                return Result::Err(unsupported("count argument count"))
+            }
+            cparts := self.iter_parts(id)
+            mut result_elem := cparts[2].clone()
+            when cparts[1].clone() == "map" || cparts[1].clone() == "enumerate" || cparts[1].clone() == "zip" {
+                result_elem = cparts[3].clone()
+            }
+            seg := self.iter_next_segment(recv2.clone(), slot, id, span)?
+            opt_id := self.option_index(result_elem.clone())?
+            count_slot := self.allocate(String("U64"))?
+            self.declare(Local { name: String(" iterator count"), slot: count_slot, ty: String("U64"), mutable: true })
+            self.setup.push(join(words6(String("Let"), num(count_slot), String("U64"), String("Integer 0 U64"), num(span.start), num(span.end))))
+            count_local := join(words5(String("Local"), num(count_slot), String("U64"), num(span.start), num(span.end)))
+            incremented := join(words5(String("Binary"), String("Add"), count_local.clone(), String("Integer 1 U64"), String("U64")))
+            assign_count := join(words6(String("Assign"), num(count_slot), String("U64"), incremented, num(span.start), num(span.end)))
+            cond := self.iter_is_some_text(opt_id, seg.text.clone())
+            mut tokens: Vec<String> = Vec()
+            tokens.push(String("While"))
+            tokens.push(num(seg.items.len()))
+            for seg_item in seg.items.clone() {
+                tokens.push(seg_item)
+            }
+            tokens.push(cond)
+            tokens.push(String("1"))
+            tokens.push(assign_count)
+            self.setup.push(join(tokens))
+            return Result::Ok(Lowered { text: count_local, ty: String("U64") })
         }
         parts := self.iter_parts(id)
         elem := parts[2].clone()
