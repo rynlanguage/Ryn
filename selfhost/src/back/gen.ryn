@@ -453,6 +453,7 @@ pub struct Gen {
     hoist_found: bool,
     hoist_slot: u64,
     hoist_touched: Vec<u64>,
+    hoist_refs: Vec<u64>,
     inline_nodes: u64,
     // The most nodes an inlined body may have, whether the body being checked may read locals other than parameters, and the
     // labels that the `return`s of the inlined bodies of statements jump to (the innermost last).
@@ -869,6 +870,7 @@ fun build_listing(input: ir::IrProgram, executable: bool, libc: bool, windows: b
         hoist_found: false,
         hoist_slot: 0,
         hoist_touched: Vec(),
+        hoist_refs: Vec(),
         inline_nodes: 0,
         inline_limit: 48,
         inline_locals: false,
@@ -5600,6 +5602,7 @@ extend Gen {
     // A read of a local: a vector local read anywhere but as the receiver of an allowed operation is touched, so it
     // cannot be the loop's vector (its header may be read by a clone, a move, or a call that changes it).
     fun hoist_local_ref(mut self, slot: u64, ty: u64) -> bool {
+        self.hoist_refs.push(slot)
         when self.ty_is_vec(ty) {
             self.hoist_touched.push(slot)
         }
@@ -5781,12 +5784,15 @@ extend Gen {
     // The slot of the one local vector a loop only indexes, sets and measures (see `hoist_scan_call`), or none: its
     // header is then read once, into registers, for the whole loop. A vector the loop writes, drops, moves or reads
     // any other way is not hoisted, and neither is a loop with a return (the registers would not be restored).
-    fun loop_hoist_slot(mut self, setup: Vec<u64>, condition: u64, body: Vec<u64>) -> Option<u64> {
+    fun loop_hoist_slot(mut self, setup: Vec<u64>, conditions: Vec<u64>, body: Vec<u64>) -> Option<u64> {
         self.hoist_ok = true
         self.hoist_found = false
         self.hoist_touched = Vec()
+        self.hoist_refs = Vec()
         self.hoist_scan_stmts(setup)
-        self.hoist_scan_expr(condition)
+        for condition in conditions.clone() {
+            self.hoist_scan_expr(condition)
+        }
         self.hoist_scan_stmts(body)
         when self.hoist_ok && self.hoist_found {
             mut touched: bool = false
@@ -5848,6 +5854,105 @@ extend Gen {
         return 0
     }
 
+    // A callee-saved register not held by anything in `taken` or by an enclosing inlined body's parameters.
+    // Unlike `inline_param_reg` this does not consult the enclosing function's register locals: a loop may
+    // borrow a register whose local it never reads (the caller passes those registers in `taken`).
+    fun hoist_reg(self, taken: Vec<u64>) -> u64 {
+        when self.no_opt {
+            return 0
+        }
+        mut candidate_at: u64 = 0
+        while candidate_at < 5 {
+            mut register: u64 = 12 + candidate_at
+            when candidate_at == 4 {
+                register = x64::Reg::RBX
+            }
+            mut free: bool = true
+            for held in self.slot_reg.clone() {
+                when held == register {
+                    free = false
+                }
+            }
+            for held in self.inline_regs.clone() {
+                when held == register {
+                    free = false
+                }
+            }
+            for held in taken.clone() {
+                when held == register {
+                    free = false
+                }
+            }
+            when free {
+                return register
+            }
+            candidate_at += 1
+        }
+        return 0
+    }
+
+    // Saves two free registers and loads the candidate vector's data pointer and length into them for a loop
+    // (see `loop_hoist_slot`); returns the data register, or 0 when no register pair is free. Registers of
+    // locals the loop reads (collected during the analysis, plus `busy`) stay taken even when the enclosing
+    // function assigned them to a register local that is dead in this loop: those may be borrowed and are
+    // restored by `hoist_end`.
+    fun hoist_begin(mut self, asm: &mut x64::Asm, candidate: u64, busy: Vec<u64>) -> u64 {
+        cell := self.frame_slot(candidate)
+        when cell.is_none() {
+            return 0
+        }
+        mut taken: Vec<u64> = Vec()
+        for held in self.hoist_datas.clone() {
+            taken.push(held)
+        }
+        for held in self.hoist_lens.clone() {
+            taken.push(held)
+        }
+        for held in busy.clone() {
+            taken.push(held)
+        }
+        for slot in self.hoist_refs.clone() {
+            ref_cell := self.frame_slot(slot)
+            when ref_cell.is_some() {
+                ref_reg := self.reg_of_cell(ref_cell.unwrap())
+                when ref_reg != 0 {
+                    taken.push(ref_reg)
+                }
+            }
+        }
+        data_reg := self.hoist_reg(taken.clone())
+        when data_reg == 0 {
+            return 0
+        }
+        taken.push(data_reg)
+        len_reg := self.hoist_reg(taken)
+        when len_reg == 0 {
+            return 0
+        }
+        asm.push(data_reg)
+        asm.push(len_reg)
+        self.load_slot(asm, x64::Reg::RAX, cell.unwrap())
+        asm.load(8, false, data_reg, x64::Reg::RAX, 0)
+        asm.load(8, false, len_reg, x64::Reg::RAX, 8)
+        self.hoist_cells.push(cell.unwrap())
+        self.hoist_datas.push(data_reg)
+        self.hoist_lens.push(len_reg)
+        return data_reg
+    }
+
+    // Restores the registers `hoist_begin` saved (in reverse order) and drops the generation-time entries.
+    fun hoist_end(mut self, asm: &mut x64::Asm, data_reg: u64) {
+        when data_reg == 0 {
+            return
+        }
+        len_reg := self.hoist_lens[self.hoist_lens.len() - 1]
+        self.hoist_cells.pop()
+        self.hoist_datas.pop()
+        self.hoist_lens.pop()
+        asm.pop(len_reg)
+        asm.pop(data_reg)
+    }
+
     fun while_statement(mut self, asm: &mut x64::Asm, setup: Vec<u64>, condition: u64, body: Vec<u64>) -> bool {
         top := asm.new_label()
         end := asm.new_label()
@@ -5855,36 +5960,11 @@ extend Gen {
         // registers for the whole loop (`loop_hoist_slot`): saved here, restored at the end label, which every
         // exit of the loop passes (the analysis rejects returns inside the loop).
         mut hoist_data: u64 = 0
-        mut hoist_len: u64 = 0
-        candidate := self.loop_hoist_slot(setup.clone(), condition, body.clone())
+        mut conds: Vec<u64> = Vec()
+        conds.push(condition)
+        candidate := self.loop_hoist_slot(setup.clone(), conds, body.clone())
         when candidate.is_some() {
-            cell := self.frame_slot(candidate.unwrap())
-            when cell.is_some() {
-                mut taken: Vec<u64> = Vec()
-                for held in self.hoist_datas.clone() {
-                    taken.push(held)
-                }
-                for held in self.hoist_lens.clone() {
-                    taken.push(held)
-                }
-                data_reg := self.inline_param_reg(taken.clone())
-                when data_reg != 0 {
-                    taken.push(data_reg)
-                    len_reg := self.inline_param_reg(taken)
-                    when len_reg != 0 {
-                        hoist_data = data_reg
-                        hoist_len = len_reg
-                        asm.push(hoist_data)
-                        asm.push(hoist_len)
-                        self.load_slot(asm, x64::Reg::RAX, cell.unwrap())
-                        asm.load(8, false, hoist_data, x64::Reg::RAX, 0)
-                        asm.load(8, false, hoist_len, x64::Reg::RAX, 8)
-                        self.hoist_cells.push(cell.unwrap())
-                        self.hoist_datas.push(hoist_data)
-                        self.hoist_lens.push(hoist_len)
-                    }
-                }
-            }
+            hoist_data = self.hoist_begin(asm, candidate.unwrap(), Vec())
         }
         // The test is at the bottom, so that an iteration takes one jump, not two: the loop is entered by a jump to the test.
         when !self.no_opt {
@@ -5911,13 +5991,7 @@ extend Gen {
                 return false
             }
             asm.bind(end)
-            when hoist_data != 0 {
-                self.hoist_cells.pop()
-                self.hoist_datas.pop()
-                self.hoist_lens.pop()
-                asm.pop(hoist_len)
-                asm.pop(hoist_data)
-            }
+            self.hoist_end(asm, hoist_data)
             return true
         }
         asm.bind(top)
@@ -5937,13 +6011,7 @@ extend Gen {
         }
         asm.jmp(top)
         asm.bind(end)
-        when hoist_data != 0 {
-            self.hoist_cells.pop()
-            self.hoist_datas.pop()
-            self.hoist_lens.pop()
-            asm.pop(hoist_len)
-            asm.pop(hoist_data)
-        }
+        self.hoist_end(asm, hoist_data)
         return true
     }
 
@@ -6260,6 +6328,25 @@ extend Gen {
     // `for slot in start..end` (or `..=`): the counter starts at `start`, and the loop stops at `end` (`end` is included
     // for `..=`). The test runs before each iteration, and for `..=` the counter stops before it would step past `end`.
     fun for_statement(mut self, asm: &mut x64::Asm, slot: u64, end_slot: u64, ty: u64, start: u64, end: u64, inclusive: bool, body: Vec<u64>) -> bool {
+        // As in `while_statement`: a loop that only indexes, sets and measures one local vector (the start and
+        // end expressions included in the analysis) keeps its data pointer and length in registers.
+        mut hoist_data: u64 = 0
+        mut conds: Vec<u64> = Vec()
+        conds.push(start)
+        conds.push(end)
+        candidate := self.loop_hoist_slot(Vec(), conds, body.clone())
+        mut busy: Vec<u64> = Vec()
+        counter_reg := self.reg_of_cell(slot)
+        when counter_reg != 0 {
+            busy.push(counter_reg)
+        }
+        end_reg := self.reg_of_cell(end_slot)
+        when end_reg != 0 {
+            busy.push(end_reg)
+        }
+        when candidate.is_some() {
+            hoist_data = self.hoist_begin(asm, candidate.unwrap(), busy)
+        }
         when !self.expr(asm, start) {
             return false
         }
@@ -6313,6 +6400,7 @@ extend Gen {
             self.compare_slots(asm, slot, end_slot)
             asm.jcc(stays, body_top)
             asm.bind(end_label)
+            self.hoist_end(asm, hoist_data)
             return true
         }
         asm.bind(top)
@@ -6342,6 +6430,7 @@ extend Gen {
         self.store_slot(asm, slot)
         asm.jmp(top)
         asm.bind(end_label)
+        self.hoist_end(asm, hoist_data)
         return true
     }
 
@@ -6982,6 +7071,17 @@ extend Gen {
             arg_at += 1
         }
         mapped := self.inline_slots.len()
+        // Registers saved for this inlined body, in push order (parameters first, then locals), with their cells.
+        mut saved_regs: Vec<u64> = Vec()
+        mut saved_cells: Vec<u64> = Vec()
+        mut sidx: u64 = 0
+        while sidx < regs.len() {
+            when regs[sidx] != 0 {
+                saved_regs.push(regs[sidx])
+                saved_cells.push(cells[sidx])
+            }
+            sidx += 1
+        }
         mut slot: u64 = 0
         while slot < definition.local_types.len() {
             mut cell: u64 = 0
@@ -6998,6 +7098,17 @@ extend Gen {
             }
             when !found {
                 cell = self.scratch(1)
+                // A one-cell scalar local keeps its value in a free register, as a parameter does, when one is
+                // available beyond the already-placed parameter registers (they are not pushed yet).
+                local_ty := definition.local_types[slot]
+                when width_of(local_ty) > 0 {
+                    reg = self.inline_param_reg(regs.clone())
+                    when reg != 0 {
+                        asm.push(reg)
+                        saved_regs.push(reg)
+                        saved_cells.push(cell)
+                    }
+                }
             }
             self.inline_slots.push(slot)
             self.inline_cells.push(cell)
@@ -7022,20 +7133,17 @@ extend Gen {
             self.sync_shadows(asm, true)
             asm.pop(x64::Reg::RAX)
         }
-        // The register parameters go back to their cells, then the registers are restored in reverse order.
+        // Every register held for this body (parameters and locals) goes back to its cell, then restored in
+        // reverse push order.
         mut leave_at: u64 = 0
-        while leave_at < regs.len() {
-            when regs[leave_at] != 0 {
-                asm.store(8, regs[leave_at], x64::Reg::RBP, slot_disp(cells[leave_at]))
-            }
+        while leave_at < saved_regs.len() {
+            asm.store(8, saved_regs[leave_at], x64::Reg::RBP, slot_disp(saved_cells[leave_at]))
             leave_at += 1
         }
-        mut back: u64 = regs.len()
+        mut back: u64 = saved_regs.len()
         while back > 0 {
             back -= 1
-            when regs[back] != 0 {
-                asm.pop(regs[back])
-            }
+            asm.pop(saved_regs[back])
         }
         self.inline_active = was_active
         self.inline_depth -= 1

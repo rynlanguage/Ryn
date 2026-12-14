@@ -12320,7 +12320,14 @@ extend Lowering {
             take = join(words5(String("ArrayIndex"), view.clone(), counter.clone(), item_ty.clone(), num(count)))
         } else {
             length = join(words6(String("Call"), String("Vec"), String("Len"), item_ty.clone(), String("1"), join(words2(view.clone(), String("U64")))))
-            take = join(words6(String("Call"), String("Vec"), String("Take"), item_ty.clone(), String("2"), join(words3(view.clone(), String("Integer 0 U64"), item_ty.clone()))))
+            // Reading by index (`Vec::Index`) is O(1) per element; taking from the front shifts the rest each
+            // time (O(n^2) over the loop). Only move-only elements (a destructor to run) still take, because an
+            // index read would clone them instead of moving them out.
+            when self.move_only_value(item_ty.clone(), 0) {
+                take = join(words6(String("Call"), String("Vec"), String("Take"), item_ty.clone(), String("2"), join(words3(view.clone(), String("Integer 0 U64"), item_ty.clone()))))
+            } else {
+                take = join(words6(String("Call"), String("Vec"), String("Index"), item_ty.clone(), String("2"), join(words3(view.clone(), counter.clone(), item_ty.clone()))))
+            }
         }
         item_let := join(words6(String("Let"), num(item_slot), item_ty.clone(), take, num(name_span.start), num(name_span.end)))
         visible_before := self.visible

@@ -4,6 +4,23 @@ All notable changes to Ryn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses a `0.x` version
 sequence: minor releases may change language details while the compiler is pre-1.0.
 
+## [Unreleased]
+
+### Fixed
+
+- Iterating a vector with `for x in vec` no longer takes each element from the front
+  (`Vec::Take` at index 0 shifted the rest of the buffer every iteration, making the loop
+  O(n^2) — a 20M-element loop effectively hung). Elements are now read by index; only
+  move-only elements (whose type has a destructor) still take, because an index read
+  would clone them instead of moving them out.
+
+### Changed
+
+- Performance: loop vector hoisting (data pointer + length in registers for a loop that only
+  indexes, sets and measures one local vector) now also applies to `for` loops, and one-cell
+  scalar locals of a function inlined as statements keep their value in a callee-saved
+  register for the body, like its parameters.
+
 ## [0.1.27] — 2026-12-14 — windowless rendering support
 
 ### Added

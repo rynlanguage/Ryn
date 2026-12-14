@@ -10,6 +10,9 @@
 // out: 303
 // out: 210
 // out: 5
+// out: 100
+// out: 9
+// out: 100
 // exit: 0
 
 // A loop that only indexes, sets and measures one local vector hoists its data pointer and
@@ -117,4 +120,18 @@ fun main() {
     }
     echo gtotal
     echo v.len()
+    mut ftotal: i64 = 0
+    for fk in 0..v.len() {
+        ftotal += v[fk] as i64
+    }
+    echo ftotal
+    for ek in 0..b.len() {
+        b.set(ek, 9 as u8)
+    }
+    echo b[3]
+    mut etotal: i64 = 0
+    for ex in v {
+        etotal += ex as i64
+    }
+    echo etotal
 }
