@@ -4,6 +4,18 @@ All notable changes to Ryn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses a `0.x` version
 sequence: minor releases may change language details while the compiler is pre-1.0.
 
+## [Unreleased]
+
+### Changed
+
+- The Linux installer (`install.sh`) makes sure the install directory ends up on `PATH`: it
+  teaches `~/.profile` (creating it when missing), existing `~/.bashrc`/`~/.zshrc` and fish's
+  `config.fish`, all idempotently; when none of that is writable it asks at the terminal
+  before falling back to a sudo symlink in `/usr/local/bin`, and otherwise prints the exact
+  `export PATH=...` line. Install directories are also created up front (with the same sudo
+  question on permission errors), so a permissions problem fails fast and clearly instead of
+  aborting mid-install.
+
 ## [0.1.28] — 2026-12-14 — loop hoisting in for loops and linear vector iteration
 
 ### Fixed
