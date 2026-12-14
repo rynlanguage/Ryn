@@ -446,6 +446,13 @@ pub struct Gen {
     inline_slots: Vec<u64>,
     inline_cells: Vec<u64>,
     inline_regs: Vec<u64>,
+    hoist_cells: Vec<u64>,
+    hoist_datas: Vec<u64>,
+    hoist_lens: Vec<u64>,
+    hoist_ok: bool,
+    hoist_found: bool,
+    hoist_slot: u64,
+    hoist_touched: Vec<u64>,
     inline_nodes: u64,
     // The most nodes an inlined body may have, whether the body being checked may read locals other than parameters, and the
     // labels that the `return`s of the inlined bodies of statements jump to (the innermost last).
@@ -855,6 +862,13 @@ fun build_listing(input: ir::IrProgram, executable: bool, libc: bool, windows: b
         inline_slots: Vec(),
         inline_cells: Vec(),
         inline_regs: Vec(),
+        hoist_cells: Vec(),
+        hoist_datas: Vec(),
+        hoist_lens: Vec(),
+        hoist_ok: true,
+        hoist_found: false,
+        hoist_slot: 0,
+        hoist_touched: Vec(),
         inline_nodes: 0,
         inline_limit: 48,
         inline_locals: false,
@@ -5558,9 +5572,320 @@ extend Gen {
         return true
     }
 
+    // Whether a type is a vector type.
+    fun ty_is_vec(self, ty: u64) -> bool {
+        return choose self.program.types[ty] {
+            ir::IrTy::VecOf(element) => true,
+            _ => false,
+        }
+    }
+
+    fun hoist_disqualify(mut self) -> bool {
+        self.hoist_ok = false
+        return false
+    }
+
+    fun hoist_true(self) -> bool {
+        return self.hoist_ok
+    }
+
+    fun hoist_note_vec(mut self, slot: u64) {
+        when self.hoist_found && self.hoist_slot != slot {
+            self.hoist_ok = false
+        }
+        self.hoist_found = true
+        self.hoist_slot = slot
+    }
+
+    // A read of a local: a vector local read anywhere but as the receiver of an allowed operation is touched, so it
+    // cannot be the loop's vector (its header may be read by a clone, a move, or a call that changes it).
+    fun hoist_local_ref(mut self, slot: u64, ty: u64) -> bool {
+        when self.ty_is_vec(ty) {
+            self.hoist_touched.push(slot)
+        }
+        return self.hoist_ok
+    }
+
+    // A call in a loop being analysed: an index, a set or a length of a plain local vector is allowed and notes its
+    // slot; any other call (a push can grow the buffer, a call with the vector can change it) ends the analysis.
+    fun hoist_scan_call(mut self, target: ir::CallTarget, arguments: Vec<u64>) -> bool {
+        allowed := choose target {
+            ir::CallTarget::VecOp(op, element) => op == "Index" || op == "Set" || op == "Len",
+            _ => false,
+        }
+        when !allowed || arguments.len() == 0 {
+            return self.hoist_disqualify()
+        }
+        slot := choose self.program.exprs[arguments[0]] {
+            ir::IrExpr::LocalRef(found, ty, span) => found,
+            _ => 18446744073709551615,
+        }
+        ty := choose self.program.exprs[arguments[0]] {
+            ir::IrExpr::LocalRef(found, ty, span) => ty,
+            _ => 0,
+        }
+        when slot == 18446744073709551615 || !self.ty_is_vec(ty) {
+            return self.hoist_disqualify()
+        }
+        self.hoist_note_vec(slot)
+        mut at: u64 = 1
+        while at < arguments.len() {
+            self.hoist_scan_expr(arguments[at])
+            at += 1
+        }
+        return self.hoist_ok
+    }
+
+    fun hoist_scan_two(mut self, first: u64, second: u64) -> bool {
+        self.hoist_scan_expr(first)
+        self.hoist_scan_expr(second)
+        return self.hoist_ok
+    }
+
+    fun hoist_scan_three(mut self, first: u64, second: u64, third: u64) -> bool {
+        self.hoist_scan_expr(first)
+        self.hoist_scan_expr(second)
+        self.hoist_scan_expr(third)
+        return self.hoist_ok
+    }
+
+    fun hoist_scan_list(mut self, items: Vec<u64>) -> bool {
+        for item in items.clone() {
+            self.hoist_scan_expr(item)
+        }
+        return self.hoist_ok
+    }
+
+    fun hoist_scan_match(mut self, value: u64, arms: Vec<u64>) -> bool {
+        self.hoist_scan_expr(value)
+        for arm in arms.clone() {
+            self.hoist_scan_expr(self.program.arms[arm].body)
+        }
+        return self.hoist_ok
+    }
+
+    fun hoist_scan_expr(mut self, index: u64) -> bool {
+        when !self.hoist_ok {
+            return false
+        }
+        return choose self.program.exprs[index] {
+            ir::IrExpr::IntegerLit(text, ty) => self.hoist_true(),
+            ir::IrExpr::FloatLit(bits, ty) => self.hoist_true(),
+            ir::IrExpr::StrLit(text) => self.hoist_true(),
+            ir::IrExpr::CharLit(value) => self.hoist_true(),
+            ir::IrExpr::BoolLit(value) => self.hoist_true(),
+            ir::IrExpr::FunctionAddress(function) => self.hoist_true(),
+            ir::IrExpr::LocalRef(slot, ty, span) => self.hoist_local_ref(slot, ty),
+            ir::IrExpr::MoveRef(slot, ty) => self.hoist_local_ref(slot, ty),
+            ir::IrExpr::StructValue(id, fields, tys) => self.hoist_scan_list(fields),
+            ir::IrExpr::FieldRead(value, id, field, ty, span) => self.hoist_scan_expr(value),
+            ir::IrExpr::ReferenceFieldRead(value, id, field, ty, span, borrowed) => self.hoist_scan_expr(value),
+            ir::IrExpr::ValueAddress(value, ty, pointer_type, span) => self.hoist_scan_expr(value),
+            ir::IrExpr::CallExpr(target, arguments, ty) => self.hoist_scan_call(target, arguments),
+            ir::IrExpr::IfExpr(condition, then_value, else_value, ty) => self.hoist_scan_three(condition, then_value, else_value),
+            ir::IrExpr::EnumMatch(value, id, arms, ty) => self.hoist_scan_match(value, arms),
+            ir::IrExpr::ArrayValue(items) => self.hoist_scan_list(items),
+            ir::IrExpr::ArrayRepeat(value, length) => self.hoist_scan_two(value, length),
+            ir::IrExpr::ArrayAsSlice(value, slice, length) => self.hoist_scan_expr(value),
+            ir::IrExpr::ArrayIndex(array, at, ty, length) => self.hoist_scan_two(array, at),
+            ir::IrExpr::SliceIndex(slice, at, ty) => self.hoist_scan_two(slice, at),
+            ir::IrExpr::SliceElementAddress(slice, at, ty, span) => self.hoist_scan_two(slice, at),
+            ir::IrExpr::AddressOf(value, ty, pointer_type, span) => self.hoist_scan_expr(value),
+            ir::IrExpr::Dereference(pointer, ty) => self.hoist_scan_expr(pointer),
+            ir::IrExpr::PlaceAddress(place, ty) => self.hoist_scan_expr(place),
+            ir::IrExpr::StringFindOption(value, id) => self.hoist_scan_expr(value),
+            ir::IrExpr::StringAsStr(value) => self.hoist_scan_expr(value),
+            ir::IrExpr::Binary(op, left, right, ty) => self.hoist_scan_two(left, right),
+            ir::IrExpr::Negate(value, ty) => self.hoist_scan_expr(value),
+            ir::IrExpr::Not(value) => self.hoist_scan_expr(value),
+            ir::IrExpr::BitNot(value, ty) => self.hoist_scan_expr(value),
+            ir::IrExpr::CastExpr(value, source, target) => self.hoist_scan_expr(value),
+            _ => self.hoist_disqualify(),
+        }
+    }
+
+    // A write of `slot` in the loop, then the expressions it evaluates.
+    fun hoist_touch_all(mut self, slots: Vec<u64>) -> bool {
+        for slot in slots.clone() {
+            self.hoist_touched.push(slot)
+        }
+        return self.hoist_ok
+    }
+
+    fun hoist_scan_assign(mut self, slot: u64, value: u64) -> bool {
+        self.hoist_touched.push(slot)
+        self.hoist_scan_expr(value)
+        return self.hoist_ok
+    }
+
+    fun hoist_scan_array_assign(mut self, slot: u64, at: u64, value: u64) -> bool {
+        self.hoist_touched.push(slot)
+        self.hoist_scan_two(at, value)
+        return self.hoist_ok
+    }
+
+    fun hoist_scan_if(mut self, condition: u64, then_body: Vec<u64>, else_body: Vec<u64>) -> bool {
+        self.hoist_scan_expr(condition)
+        self.hoist_scan_stmts(then_body)
+        self.hoist_scan_stmts(else_body)
+        return self.hoist_ok
+    }
+
+    fun hoist_scan_while(mut self, setup: Vec<u64>, condition: u64, body: Vec<u64>) -> bool {
+        self.hoist_scan_stmts(setup)
+        self.hoist_scan_expr(condition)
+        self.hoist_scan_stmts(body)
+        return self.hoist_ok
+    }
+
+    fun hoist_scan_for(mut self, slot: u64, end_slot: u64, ty: u64, start: u64, end: u64, body: Vec<u64>) -> bool {
+        self.hoist_touched.push(slot)
+        self.hoist_touched.push(end_slot)
+        self.hoist_scan_two(start, end)
+        self.hoist_scan_stmts(body)
+        return self.hoist_ok
+    }
+
+    fun hoist_scan_stmts(mut self, statements: Vec<u64>) -> bool {
+        for statement in statements.clone() {
+            self.hoist_scan_stmt(statement)
+        }
+        return self.hoist_ok
+    }
+
+    fun hoist_scan_stmt(mut self, index: u64) -> bool {
+        when !self.hoist_ok {
+            return false
+        }
+        return choose self.program.stmts[index] {
+            ir::IrStmt::BlockStmt(items) => self.hoist_scan_stmts(items),
+            ir::IrStmt::DropStmt(slots, tys) => self.hoist_touch_all(slots),
+            ir::IrStmt::LetStmt(slot, ty, value, span) => self.hoist_scan_assign(slot, value),
+            ir::IrStmt::AssignStmt(slot, ty, value, span) => self.hoist_scan_assign(slot, value),
+            ir::IrStmt::ArrayAssignStmt(slot, element, length, at, value, span) => self.hoist_scan_array_assign(slot, at, value),
+            ir::IrStmt::DereferenceAssignStmt(pointer, value, ty) => self.hoist_disqualify(),
+            ir::IrStmt::FieldAssignStmt(slot, ty, value) => self.hoist_scan_assign(slot, value),
+            ir::IrStmt::ReferenceFieldAssignStmt(pointer, id, field, ty, value) => self.hoist_scan_two(pointer, value),
+            ir::IrStmt::PrintStmt(value, ty) => self.hoist_disqualify(),
+            ir::IrStmt::PrintTemplateStmt(parts) => self.hoist_disqualify(),
+            ir::IrStmt::CallStmt(target, arguments) => self.hoist_scan_call(target, arguments),
+            ir::IrStmt::IfStmt(condition, then_body, else_body) => self.hoist_scan_if(condition, then_body, else_body),
+            ir::IrStmt::WhileStmt(setup, condition, body) => self.hoist_scan_while(setup, condition, body),
+            ir::IrStmt::ForStmt(slot, end_slot, ty, start, end, inclusive, body) => self.hoist_scan_for(slot, end_slot, ty, start, end, body),
+            ir::IrStmt::BreakStmt => self.hoist_true(),
+            ir::IrStmt::ContinueStmt => self.hoist_true(),
+            ir::IrStmt::ReturnStmt(value) => self.hoist_disqualify(),
+        }
+    }
+
+    // The slot of the one local vector a loop only indexes, sets and measures (see `hoist_scan_call`), or none: its
+    // header is then read once, into registers, for the whole loop. A vector the loop writes, drops, moves or reads
+    // any other way is not hoisted, and neither is a loop with a return (the registers would not be restored).
+    fun loop_hoist_slot(mut self, setup: Vec<u64>, condition: u64, body: Vec<u64>) -> Option<u64> {
+        self.hoist_ok = true
+        self.hoist_found = false
+        self.hoist_touched = Vec()
+        self.hoist_scan_stmts(setup)
+        self.hoist_scan_expr(condition)
+        self.hoist_scan_stmts(body)
+        when self.hoist_ok && self.hoist_found {
+            mut touched: bool = false
+            for slot in self.hoist_touched.clone() {
+                when slot == self.hoist_slot {
+                    touched = true
+                }
+            }
+            when !touched {
+                return Option::Some(self.hoist_slot)
+            }
+        }
+        return Option::None
+    }
+
+    // The register holding the data pointer of the vector of `vec` hoisted for an enclosing loop, or 0.
+    fun hoisted_data(self, vec: u64) -> u64 {
+        slot := choose self.program.exprs[vec] {
+            ir::IrExpr::LocalRef(found, ty, span) => found,
+            _ => 18446744073709551615,
+        }
+        when slot == 18446744073709551615 {
+            return 0
+        }
+        cell := self.frame_slot(slot)
+        when cell.is_none() {
+            return 0
+        }
+        mut at: u64 = self.hoist_cells.len()
+        while at > 0 {
+            at -= 1
+            when self.hoist_cells[at] == cell.unwrap() {
+                return self.hoist_datas[at]
+            }
+        }
+        return 0
+    }
+
+    // The register holding the length of the vector of `vec` hoisted for an enclosing loop, or 0.
+    fun hoisted_len(self, vec: u64) -> u64 {
+        slot := choose self.program.exprs[vec] {
+            ir::IrExpr::LocalRef(found, ty, span) => found,
+            _ => 18446744073709551615,
+        }
+        when slot == 18446744073709551615 {
+            return 0
+        }
+        cell := self.frame_slot(slot)
+        when cell.is_none() {
+            return 0
+        }
+        mut at: u64 = self.hoist_cells.len()
+        while at > 0 {
+            at -= 1
+            when self.hoist_cells[at] == cell.unwrap() {
+                return self.hoist_lens[at]
+            }
+        }
+        return 0
+    }
+
     fun while_statement(mut self, asm: &mut x64::Asm, setup: Vec<u64>, condition: u64, body: Vec<u64>) -> bool {
         top := asm.new_label()
         end := asm.new_label()
+        // One local vector that the loop only indexes, sets and measures keeps its data pointer and length in
+        // registers for the whole loop (`loop_hoist_slot`): saved here, restored at the end label, which every
+        // exit of the loop passes (the analysis rejects returns inside the loop).
+        mut hoist_data: u64 = 0
+        mut hoist_len: u64 = 0
+        candidate := self.loop_hoist_slot(setup.clone(), condition, body.clone())
+        when candidate.is_some() {
+            cell := self.frame_slot(candidate.unwrap())
+            when cell.is_some() {
+                mut taken: Vec<u64> = Vec()
+                for held in self.hoist_datas.clone() {
+                    taken.push(held)
+                }
+                for held in self.hoist_lens.clone() {
+                    taken.push(held)
+                }
+                data_reg := self.inline_param_reg(taken.clone())
+                when data_reg != 0 {
+                    taken.push(data_reg)
+                    len_reg := self.inline_param_reg(taken)
+                    when len_reg != 0 {
+                        hoist_data = data_reg
+                        hoist_len = len_reg
+                        asm.push(hoist_data)
+                        asm.push(hoist_len)
+                        self.load_slot(asm, x64::Reg::RAX, cell.unwrap())
+                        asm.load(8, false, hoist_data, x64::Reg::RAX, 0)
+                        asm.load(8, false, hoist_len, x64::Reg::RAX, 8)
+                        self.hoist_cells.push(cell.unwrap())
+                        self.hoist_datas.push(hoist_data)
+                        self.hoist_lens.push(hoist_len)
+                    }
+                }
+            }
+        }
         // The test is at the bottom, so that an iteration takes one jump, not two: the loop is entered by a jump to the test.
         when !self.no_opt {
             start := asm.new_label()
@@ -5586,6 +5911,13 @@ extend Gen {
                 return false
             }
             asm.bind(end)
+            when hoist_data != 0 {
+                self.hoist_cells.pop()
+                self.hoist_datas.pop()
+                self.hoist_lens.pop()
+                asm.pop(hoist_len)
+                asm.pop(hoist_data)
+            }
             return true
         }
         asm.bind(top)
@@ -5605,6 +5937,13 @@ extend Gen {
         }
         asm.jmp(top)
         asm.bind(end)
+        when hoist_data != 0 {
+            self.hoist_cells.pop()
+            self.hoist_datas.pop()
+            self.hoist_lens.pop()
+            asm.pop(hoist_len)
+            asm.pop(hoist_data)
+        }
         return true
     }
 
@@ -7373,6 +7712,11 @@ extend Gen {
             return self.vec_new(asm)
         }
         when op == "Len" && arguments.len() == 1 {
+            hoisted := self.hoisted_data(arguments[0])
+            when hoisted != 0 {
+                asm.mov_rr(x64::Reg::RAX, self.hoisted_len(arguments[0]))
+                return true
+            }
             when !self.expr(asm, arguments[0]) {
                 return false
             }
@@ -8378,6 +8722,28 @@ extend Gen {
     // `set(index, value)`: the element at index is replaced; an index past the length fails.
     fun vec_set(mut self, asm: &mut x64::Asm, element: u64, vec: u64, index: u64, value: u64) -> bool {
         cells := self.cells_of(element)
+        // A plain element of a vector hoisted for this loop: its data pointer and length are in registers, and the
+        // length cannot change in the loop, so no header is loaded here.
+        hoisted := self.hoisted_data(vec)
+        when hoisted != 0 && self.is_cell(element) && !self.is_str(element) && !self.has_owners(element) && self.is_stable_operand(index) {
+            length := self.hoisted_len(vec)
+            when self.is_stable_operand(value) {
+                self.load_stable_operand(asm, value, x64::Reg::R9)
+            } else {
+                when !self.expr(asm, value) {
+                    return false
+                }
+                asm.mov_rr(x64::Reg::R9, x64::Reg::RAX)
+            }
+            self.load_stable_operand(asm, index, x64::Reg::RCX)
+            asm.alu_rr(57, x64::Reg::RCX, length)
+            asm.jcc(x64::Cc::ABOVE_EQUAL, self.set_error_label)
+            stride := self.vec_stride(element)
+            self.scale_bytes(asm, x64::Reg::RCX, stride)
+            asm.alu_rr(1, x64::Reg::RCX, hoisted)
+            asm.store(stride, x64::Reg::R9, x64::Reg::RCX, 0)
+            return true
+        }
         // An element of one cell with nothing to drop, and an index that is a constant or a local: the header, the value and
         // the index meet in registers, with nothing pushed.
         when !self.no_opt && cells == 1 && self.is_cell(element) && !self.is_str(element) && !self.has_owners(element) && self.is_stable_operand(index) {
@@ -8595,6 +8961,34 @@ extend Gen {
     // call returns it.
     fun vec_index(mut self, asm: &mut x64::Asm, element: u64, vec: u64, index: u64) -> bool {
         cells := self.cells_of(element)
+        // A plain element of a vector hoisted for this loop: its data pointer and length are in registers.
+        hoisted := self.hoisted_data(vec)
+        when hoisted != 0 && self.is_cell(element) && !self.is_str(element) && !self.has_owners(element) {
+            // The data pointer and length are in registers for this loop, and the length cannot change in it.
+            length := self.hoisted_len(vec)
+            when self.is_stable_operand(index) {
+                self.load_stable_operand(asm, index, x64::Reg::RAX)
+            } else {
+                when !self.expr(asm, index) {
+                    return false
+                }
+            }
+            asm.alu_rr(57, x64::Reg::RAX, length)
+            asm.jcc(x64::Cc::ABOVE_EQUAL, self.index_error_label)
+            stride := self.vec_stride(element)
+            self.scale_bytes(asm, x64::Reg::RAX, stride)
+            asm.alu_rr(1, x64::Reg::RAX, hoisted)
+            when stride == 8 * cells {
+                asm.load(8, false, x64::Reg::RAX, x64::Reg::RAX, 0)
+            } else {
+                signed := choose self.program.types[element] {
+                    ir::IrTy::Scalar(word) => is_signed_word(word),
+                    _ => false,
+                }
+                asm.load(stride, signed, x64::Reg::RAX, x64::Reg::RAX, 0)
+            }
+            return true
+        }
         when !self.expr(asm, vec) {
             return false
         }

@@ -14,6 +14,11 @@ sequence: minor releases may change language details while the compiler is pre-1
   reads need no load. `fib(40)` drops from 0.51 s to about 0.40 s on the development
   machine (was 0.51 s before self-inlining; the register parameters alone take roughly
   half of the remaining gain).
+- Performance: a loop that only indexes, sets and measures one local vector hoists the
+  vector's data pointer and length into registers for the whole loop. Any other call, a
+  write or drop of the vector, a second vector, or a return inside the loop keeps the
+  header loads (the analysis is deliberately conservative). The sieve improves by a few
+  percent more.
 
 ## [0.1.24] — 2026-12-14 — escaping closures and packed scalar vectors
 
