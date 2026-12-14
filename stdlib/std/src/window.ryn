@@ -461,8 +461,10 @@ extend Window {
             }
             return 5
         } else when ev.type_id == EVENT_CONFIGURE_NOTIFY {
-            self.width = r_i32(ev_ptr as *u8, 48) as u32
-            self.height = r_i32(ev_ptr as *u8, 52) as u32
+            // XConfigureEvent layout: x at 48, y at 52, width at 56, height at 60 (reading 48/52 would
+            // report the window position as its size after the first configure event).
+            self.width = r_i32(ev_ptr as *u8, 56) as u32
+            self.height = r_i32(ev_ptr as *u8, 60) as u32
             return 3
         } else when ev.type_id == EVENT_DESTROY_NOTIFY || ev.type_id == EVENT_CLIENT_MESSAGE {
             self.done = 1
