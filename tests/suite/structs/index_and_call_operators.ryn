@@ -1,0 +1,47 @@
+// test: run
+// out: 1
+// out: 3
+// out: 42
+// out: 11
+// out: 21
+// out: 5
+// exit: 0
+// A structure with `index`/`index_set` methods is read and written with `obj[i]` / `obj[i] = v`
+// (including compound assignment), and one with a `call` method is invoked with `obj(args)`.
+struct Bag {
+    items: [i32; 3],
+}
+extend Bag {
+    pub fun index(self, i: u64) -> i32 => self.items[i]
+    pub fun index_set(mut self, i: u64, v: i32) {
+        self.items[i] = v
+    }
+}
+struct Doubler {
+    factor: i32,
+}
+extend Doubler {
+    pub fun call(self, x: i32) -> i32 => x * self.factor
+}
+struct Acc {
+    total: i32,
+}
+extend Acc {
+    pub fun call(mut self, x: i32) {
+        self.total += x
+    }
+}
+fun main() {
+    mut b := Bag { items: [1, 2, 3] }
+    echo b[0]
+    echo b[2]
+    b[1] = 42
+    echo b[1]
+    b[0] += 10
+    echo b[0]
+    d := Doubler { factor: 3 }
+    echo d(7)
+    mut acc := Acc { total: 0 }
+    acc(5)
+    echo acc.total
+}

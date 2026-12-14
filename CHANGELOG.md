@@ -12,6 +12,10 @@ sequence: minor releases may change language details while the compiler is pre-1
   (parameters and results) and in structure literals (`Self { ... }`), including in generic
   `extend<T>` blocks, where it is the instantiated type. Outside an `extend` block `Self`
   remains an unknown type (`R0230`).
+- Operator methods `index_set` and `call` complete the operator set: `obj[i] = v` (and compound
+  assignment through the index) calls `index_set` when present, and `obj(args)` calls the `call`
+  method of a structure local, in expression and statement position. Without those methods the
+  syntax keeps its existing meanings.
 - Structure fields may declare a default value (`x: i32 = 0`): a literal that omits the
   field uses the default expression (explicit initializers and `..base` spread win over
   it), in ordinary and constant contexts, and `#[derive(Default)]` keeps declared defaults

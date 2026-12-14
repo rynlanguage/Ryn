@@ -132,7 +132,8 @@ Useful options: `--release` (outputs go to `build/release`), `-o/--output <path>
   `Self` as the extended type in signatures and literals, fields with default values
   (`x: i32 = 0`, used when a literal omits the field), `shape` contracts with generic bounds,
   `#[derive(Clone, Eq, Hash, Default)]`, operator overloading through
-  `add`/`sub`/`mul`/`div`/`rem`, and `#[drop(f)] destructors for move-only resource handles.
+  `add`/`sub`/`mul`/`div`/`rem`/`index`/`index_set`/`call` methods, and
+  `#[drop(f)] destructors for move-only resource handles.
 - `enum` with unit and tuple payloads, exhaustive `choose` with literal, tuple, struct, nested and
   binding patterns.
 - Ownership: owning `String`, `Vec<T>`, `Map<K,V>`, `Set<T>`, `Option<T>`, `Result<T,E>` and

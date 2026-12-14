@@ -6272,6 +6272,101 @@ extend Lowering {
         return Result::Ok(Option::Some(Lowered { text: join(tokens), ty: ret }))
     }
 
+    // The target-and-arguments form of a method call through an operator (`index_set`, `call`) with any number
+    // of arguments, resolved as `operator_call` resolves a binary operator: none only when the method exists
+    // but the arguments do not fit its signature, so other meanings of the syntax keep working where the
+    // method is absent. The lowered text is the call target (`Function id count args...`), its type the
+    // signature result (empty for a void method).
+    fun operator_target(mut self, lhs: Lowered, method: String, arguments: Vec<u64>, span: ast::Span) -> Result<Option<Lowered>, String> {
+        when struct_id_of(lhs.ty.clone()).is_none() {
+            return Result::Ok(Option::None)
+        }
+        id := struct_id_of(lhs.ty.clone()).unwrap()
+        mut key := String("")
+        mut owner_prefix := self.structs[id].module_path.clone()
+        when !owner_prefix.is_empty() {
+            owner_prefix.append("::")
+            when !self.structs[id].name.starts_with(owner_prefix.clone()) {
+                key = self.structs[id].module_path.clone()
+                key.append("::")
+            }
+        }
+        key.append(self.structs[id].name.clone())
+        key.append("::")
+        key.append(method.clone())
+        key.append("#method")
+        mut found := self.signature_index(key)
+        when found.is_err() {
+            mut bare := self.structs[id].name.clone()
+            bare.append("::")
+            bare.append(method.clone())
+            bare.append("#method")
+            found = self.signature_index(bare)
+        }
+        when found.is_err() {
+            return Result::Ok(Option::None)
+        }
+        params := self.signatures[found.unwrap()].params.clone()
+        when params.len() != arguments.len() + 1 {
+            return Result::Ok(Option::None)
+        }
+        mut lowered_args: Vec<String> = Vec()
+        mut at: u64 = 0
+        while at < arguments.len() {
+            lowered := self.expression(arguments[at], params[at + 1].clone())?
+            when lowered.ty != params[at + 1] {
+                return Result::Ok(Option::None)
+            }
+            lowered_args.push(lowered.text)
+            at += 1
+        }
+        mut pointer := params[0].clone()
+        when !pointer.starts_with("Reference ") {
+            pointer = String("Reference ")
+            pointer.append(lhs.ty.clone())
+            pointer.append(" 0")
+        }
+        receiver := join(words6(String("ValueAddress"), lhs.text, lhs.ty.clone(), pointer, num(span.start), num(span.end)))
+        ret := self.signatures[found.unwrap()].ret.clone()
+        mut tokens: Vec<String> = Vec()
+        tokens.push(String("Function"))
+        tokens.push(num(found.unwrap()))
+        tokens.push(num(arguments.len() + 1))
+        tokens.push(receiver)
+        for text in lowered_args.clone() {
+            tokens.push(text)
+        }
+        return Result::Ok(Option::Some(Lowered { text: join(tokens), ty: ret }))
+    }
+
+    // An operator method call as a value: the target form wrapped as a `Call` expression (a void result is
+    // encoded with the receiver type, as `operator_call` does, but reported empty so callers can refuse it).
+    fun operator_call_args(mut self, lhs: Lowered, method: String, arguments: Vec<u64>, span: ast::Span) -> Result<Option<Lowered>, String> {
+        target := self.operator_target(lhs.clone(), method, arguments, span)?
+        when target.is_none() {
+            return Result::Ok(Option::None)
+        }
+        found := target.unwrap()
+        mut ret := found.ty.clone()
+        when ret.is_empty() {
+            ret = lhs.ty.clone()
+        }
+        mut tokens: Vec<String> = Vec()
+        tokens.push(String("Call"))
+        tokens.push(found.text.clone())
+        tokens.push(ret)
+        return Result::Ok(Option::Some(Lowered { text: join(tokens), ty: found.ty.clone() }))
+    }
+
+    // An operator method call as a statement: the target form wrapped as a `CallStatement`.
+    fun operator_call_stmt(mut self, lhs: Lowered, method: String, arguments: Vec<u64>, span: ast::Span) -> Result<Option<String>, String> {
+        target := self.operator_target(lhs, method, arguments, span)?
+        when target.is_none() {
+            return Result::Ok(Option::None)
+        }
+        return Result::Ok(Option::Some(join(words2(String("CallStatement"), target.unwrap().text))))
+    }
+
     // The rest of a binary operation once its left operand is lowered. A compound assignment
     // enters here with the assigned place as the left operand.
     // `located` is false for a compound assignment to a field, whose operation span is not written here;
@@ -7007,6 +7102,19 @@ fun redeclared_let(name: String, start: u64, end: u64) -> String {
             }
             return Result::Ok(Lowered { text: join(words3(String("Call"), lowered.text, lowered.ty.clone())), ty: lowered.ty })
         }
+        // `obj(args)` of a structure with a `call` method is a call of that method.
+        when found.is_ok() && struct_id_of(self.locals[found.unwrap()].ty.clone()).is_some() {
+            local := self.locals[found.unwrap()]
+            receiver := Lowered { text: join(words5(String("Local"), num(local.slot), local.ty.clone(), num(span.start), num(span.end))), ty: local.ty.clone() }
+            called := self.operator_call_args(receiver, String("call"), arguments.clone(), span)?
+            when called.is_some() {
+                result := called.unwrap()
+                when result.ty.is_empty() {
+                    return Result::Err(unsupported("value of a call without a result"))
+                }
+                return Result::Ok(result)
+            }
+        }
         // `R0425`: a function that another module does not make public, at the call's span.
         when self.private_function_call(name.clone()) {
             return Result::Err(private_function_error(name.clone(), span.start, span.end))
@@ -7071,6 +7179,16 @@ fun redeclared_let(name: String, start: u64, end: u64) -> String {
             lowered := self.indirect_call(name, arguments, span)?
             self.statements.push(join(words2(String("CallStatement"), lowered.text)))
             return Result::Ok(false)
+        }
+        // `obj(args)` of a structure with a `call` method, as a statement.
+        when found.is_ok() && struct_id_of(self.locals[found.unwrap()].ty.clone()).is_some() {
+            local := self.locals[found.unwrap()]
+            receiver := Lowered { text: join(words5(String("Local"), num(local.slot), local.ty.clone(), num(span.start), num(span.end))), ty: local.ty.clone() }
+            called := self.operator_call_stmt(receiver, String("call"), arguments.clone(), span)?
+            when called.is_some() {
+                self.statements.push(called.unwrap())
+                return Result::Ok(false)
+            }
         }
         when self.private_function_call(name.clone()) {
             return Result::Err(private_function_error(name.clone(), span.start, span.end))
@@ -11989,6 +12107,25 @@ extend Lowering {
             return Result::Err(immutable_binding(root.clone(), span.start, span.end, "to assign an array element"))
         }
         indices := self.index_list(index)
+        // `obj[i] = v` of a structure with an `index_set` method is a call of it (the read side is the
+        // `index` operator, in `index_expression`).
+        when struct_id_of(through.clone()).is_some() && indices.len() == 1 {
+            mut place := self.add_expr(ast::ExprTree::NameRef(root.clone(), span))
+            mut step: u64 = 1
+            while step < path.len() {
+                place = self.add_expr(ast::ExprTree::FieldE(place, path[step].clone(), span, span))
+                step += 1
+            }
+            base := self.expression(place, String(""))?
+            mut call_args: Vec<u64> = Vec()
+            call_args.push(indices[0])
+            call_args.push(value)
+            called := self.operator_call_stmt(base, String("index_set"), call_args, span)?
+            when called.is_some() {
+                self.statements.push(called.unwrap())
+                return Result::Ok(false)
+            }
+        }
         // The simple case: an element of an array local.
         when path.len() == 1 && indices.len() == 1 && array_parts(local.ty.clone()).is_some() {
             parts := array_parts(local.ty.clone()).unwrap()
