@@ -407,6 +407,11 @@ extend Window {
     // True when the window is connected and not closed yet.
     pub fun is_open(self) -> bool => self.backend != 0 && self.done == 0
 
+    // A window with no connection behind it: `is_open` is false and every operation is a no-op, but
+    // `width`/`height` are as given. Lets renderers that draw into a caller-owned framebuffer (their own
+    // swapchain) reuse window-shaped APIs without opening a window.
+    pub fun closed(width: u32, height: u32) -> Window => closed_window(width, height)
+
     // One pending event, consumed: 0 = none, 1 = key press (`last_char` set),
     // 2 = wheel (`last_wheel` set to +1/-1 per notch), 3 = resized (`width`/
     // `height` updated), 4 = destroyed (stays 4 afterwards), 5 = other.

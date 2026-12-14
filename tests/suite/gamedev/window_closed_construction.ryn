@@ -1,0 +1,17 @@
+// test: run
+// out: done
+// out: 320
+// `Window::closed(width, height)` is a window with no connection behind it: not open, dimensions as
+// given, closing a no-op. Renderers drawing into a caller-owned framebuffer use it to stand in for a
+// real window.
+use std::window
+
+fun main() {
+    mut win := window::Window::closed(320, 240)
+    when win.is_open() {
+        echo "unexpected"
+    }
+    win.close()
+    echo "done"
+    echo win.width
+}

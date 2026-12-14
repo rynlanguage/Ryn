@@ -4,6 +4,15 @@ All notable changes to Ryn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses a `0.x` version
 sequence: minor releases may change language details while the compiler is pre-1.0.
 
+## [Unreleased]
+
+### Added
+
+- `std::window::Window::closed(width, height)`: a window with no connection behind it
+  (`is_open` is false, every operation a no-op, dimensions as given), for renderers that
+  draw into a caller-owned framebuffer — their own swapchain — and reuse window-shaped
+  APIs without opening a window.
+
 ## [0.1.26] — 2026-12-14 — Self, field defaults and operator methods
 
 ### Added
