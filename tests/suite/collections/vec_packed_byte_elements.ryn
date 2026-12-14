@@ -44,13 +44,35 @@
 // out: 1
 // out: 1
 // out: 3
+// out: -10
+// out: -10
+// out: 30
+// out: 99
+// out: 30
+// out: 3
+// out: false
+// out: 20
+// out: 119
+// out: 60000
+// out: Some(7)
+// out: -300
+// out: 300
+// out: -1
+// out: -1
+// out: 3.25
+// out: 4000000000
+// out: Some(5)
+// out: 1
+// out: 3
+// out: None
 // exit: 0
 
-// Vectors of one-byte elements (u8, i8, bool) are packed in the heap buffer, one byte per
-// element, instead of one eight-byte cell per element. Every vector operation must agree on
-// that layout: push, index, set, take, insert, contains, reverse, sort, get, pop, clone,
-// iteration, combinators, and slices of vectors (which carry the packed stride), while
-// slices of fixed arrays keep the cell layout.
+// Vectors of plain scalar elements are packed in the heap buffer at the element's own width
+// (u8, i8 and bool at one byte; i16 and u16 at two; i32, u32, char and f32 at four), instead
+// of one eight-byte cell per element. Every vector operation must agree on that layout:
+// push, index, set, take, insert, contains, reverse, sort, get, pop, clone, iteration,
+// combinators, and slices of vectors (which carry the packed stride), while slices of fixed
+// arrays keep the cell layout.
 
 fun dbl(x: u8) -> u16 => (x as u16) * 2
 fun is_even(x: u8) -> bool => x % 2 == 0
@@ -157,4 +179,57 @@ fun main() {
     w.push(3 as u8)
     w.push(4 as u8)
     echo w.as_slice()[2]
+    mut a32: Vec<i32> = Vec()
+    a32.push(30)
+    a32.push(-10)
+    a32.push(20)
+    a32.push(0)
+    echo a32[1]
+    a32.sort()
+    echo a32[0]
+    echo a32[3]
+    a32.set(0, 99)
+    echo a32[0]
+    echo a32.take(3)
+    echo a32.len()
+    echo a32.contains(-10)
+    a32.reverse()
+    echo a32[0]
+    mut t32: i64 = 0
+    for x in a32.as_slice() {
+        t32 += x as i64
+    }
+    echo t32
+    mut b16: Vec<u16> = Vec()
+    b16.push(60000 as u16)
+    b16.push(7 as u16)
+    echo b16[0]
+    echo b16.get(1)
+    mut s16: Vec<i16> = Vec()
+    s16.push((-300) as i16)
+    s16.push(300 as i16)
+    s16.sort()
+    echo s16[0]
+    echo s16[1]
+    mut f32v: Vec<f32> = Vec()
+    f32v.push(2.5 as f32)
+    f32v.push((-1.0) as f32)
+    f32v.push(3.25 as f32)
+    echo f32v[1]
+    f32v.sort()
+    echo f32v[0]
+    echo f32v[2]
+    mut g32: Vec<u32> = Vec()
+    g32.push(4000000000 as u32)
+    g32.push(5 as u32)
+    echo g32[0]
+    echo g32.pop()
+    echo g32.len()
+    mut h32: Vec<i32> = Vec()
+    h32.push(1)
+    h32.push(2)
+    h32.push(3)
+    mut hc32 := h32.clone()
+    echo hc32[2]
+    echo h32.get(5)
 }

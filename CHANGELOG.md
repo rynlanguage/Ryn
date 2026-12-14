@@ -23,13 +23,14 @@ sequence: minor releases may change language details while the compiler is pre-1
 
 ### Changed
 
-- Performance: the native backend now packs `Vec<u8>`, `Vec<i8>` and `Vec<bool>` buffers at
-  one byte per element (every other element type keeps 8-byte cells), and slice descriptors
-  carry the element stride in bytes (data pointer, length, stride), so slices of packed
-  vectors and slices of fixed arrays share one indexing path. The sieve benchmark
-  (20M-entry `Vec<u8>`) drops from 0.42 s to 0.19 s. The inliner also expands a self-call
-  for one level (`fib` 0.51 s to 0.40 s): the checker allows a call of the function being
-  checked, and generation stays depth-guarded, so recursion still terminates in real calls.
+- Performance: the native backend now packs plain-scalar `Vec` buffers at the element's own
+  width (`u8`/`i8`/`bool` at 1 byte, `i16`/`u16` at 2, `i32`/`u32`/`char`/`f32` at 4; every
+  other element type keeps 8-byte cells), and slice descriptors carry the element stride in
+  bytes (data pointer, length, stride), so slices of packed vectors and slices of fixed
+  arrays share one indexing path. The sieve benchmark (20M-entry `Vec<u8>`) drops from
+  0.42 s to 0.19 s. The inliner also expands a self-call for one level (`fib` 0.51 s to
+  0.40 s): the checker allows a call of the function being checked, and generation stays
+  depth-guarded, so recursion still terminates in real calls.
 
 ## [0.1.23] — 2026-12-13 — std::window and the X11 canvas backend
 

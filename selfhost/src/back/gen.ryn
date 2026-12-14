@@ -7212,13 +7212,15 @@ extend Gen {
     // A vector operation. An element takes `cells_of` cells, eight bytes each, laid out as the cells of a pushed value
     // (the first cell highest), so a structure element is one block that is copied whole. A vector of scalars or Strings
     // is one array of cells. The header is {data, len, capacity}, with the data from malloc and grown by realloc.
-    // Bytes per element in a Vec heap buffer: plain scalars of width 1 (u8, i8, bool) pack;
-    // everything else keeps one 8-byte cell per element cell. Slice descriptors carry this
-    // stride, and array slices keep the cell stride, so both origins share `slice_index`.
+    // Bytes per element in a Vec heap buffer: plain scalars pack at their own width
+    // (u8, i8 and bool at 1, i16 and u16 at 2, i32, u32, char and f32 at 4, the 8-byte
+    // scalars at 8, which is the cell); everything else keeps one 8-byte cell per element
+    // cell. Slice descriptors carry this stride, and array slices keep the cell stride, so
+    // both origins share `slice_index`.
     fun vec_stride(self, element: u64) -> u64 {
         when self.is_cell(element) && !self.is_str(element) && !self.has_owners(element) {
             w := width_of(self.word(element))
-            when w == 1 {
+            when w > 0 {
                 return w
             }
         }
@@ -8268,8 +8270,10 @@ extend Gen {
                 when self.vec_stride(element) == 8 {
                     asm.indexed(true, x64::Reg::R9, x64::Reg::RDI, index_register)
                 } else {
-                    // A packed byte element: store one byte at data + index.
-                    asm.alu_rr(1, x64::Reg::RDI, index_register)
+                    // A packed element: store its bytes at data + index * stride.
+                    asm.mov_rr(x64::Reg::R11, index_register)
+                    self.scale_bytes(asm, x64::Reg::R11, self.vec_stride(element))
+                    asm.alu_rr(1, x64::Reg::RDI, x64::Reg::R11)
                     asm.store(self.vec_stride(element), x64::Reg::R9, x64::Reg::RDI, 0)
                 }
                 return true
@@ -8472,12 +8476,14 @@ extend Gen {
             when stride == 8 {
                 asm.indexed(false, x64::Reg::RAX, x64::Reg::RDX, index_register)
             } else {
-                // A packed byte element: the address is data + index, and one byte is loaded extended.
+                // A packed element: the address is data + index * stride, loaded extended.
                 signed := choose self.program.types[element] {
                     ir::IrTy::Scalar(word) => is_signed_word(word),
                     _ => false,
                 }
-                asm.alu_rr(1, x64::Reg::RDX, index_register)
+                asm.mov_rr(x64::Reg::R11, index_register)
+                self.scale_bytes(asm, x64::Reg::R11, stride)
+                asm.alu_rr(1, x64::Reg::RDX, x64::Reg::R11)
                 asm.load(stride, signed, x64::Reg::RAX, x64::Reg::RDX, 0)
             }
             return true

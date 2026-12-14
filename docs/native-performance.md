@@ -183,7 +183,7 @@ of it off. What the listings (`ryn asm`) showed, and what was done:
 | Branch-free selection | **Done** | `when c { x = a } else { x = b }` (or no `else`) of an integer local, with a comparison for `c` and small operands that cannot fail, computes both values and picks one with `cmov`: no mispredicted jump. `collatz` mispredicted 61 million branches before and 3 million in C++. |
 | Strength reduction | **Extended** | Signed division and remainder by any constant use the multiply-high form of Hacker's Delight (the multiplier and shift are found at compile time); only unsigned and powers of two had it. `x * 2^k` and an element index are a shift. |
 | Standard output | **Done (behaviour change)** | On Linux and Windows, standard output that is not a terminal is buffered (64 KiB): `echo`, `print` and `io::print` fill the buffer, which is written when it is full, at exit (also after a panic, a runtime error and `exit`), before an error message, before the program reads standard input or starts a process, and on `io::stdout_flush()`. A terminal is not buffered (`ioctl TCGETS` on Linux, `GetConsoleMode` on Windows), so prompts and progress show at once, and `io::stdout_is_terminal()` answers the same question, and a program that starts a thread writes at once from then on. An integer is printed by multiplication (no `div`), and a write of 1 to 7 bytes (a digit run, a newline) is copied without `rep movsb`. 1 000 000 lines of `echo` took 1.50 s on Linux (two `write` calls each) and take 0.037 s. On Windows (Ryzen 5 3600, `benches/versus/lines.ryn`, process wrapper left out) they took 0.47 s to NUL and 4.96 s to a file before, and take 0.033 s and 0.038 s now. Writing the 6.9 MB alone takes 3.2 ms in one write on that machine, which is above the 2 ms target for a file. `RYN_NO_OPT=1` keeps every write unbuffered. |
-| Vectors | **Partly** | `v[i]` and `v.set(i, x)` with a constant or local index and a scalar element no longer push the vector, the index and the value on the stack. Elements are otherwise 8-byte cells, except the one-byte types (`u8`, `i8`, `bool`), whose heap buffer packs one byte per element; slice descriptors carry the element stride (data pointer, length, stride in bytes), so slices of packed vectors and of fixed arrays share one indexing path (the sieve below). |
+| Vectors | **Partly** | `v[i]` and `v.set(i, x)` with a constant or local index and a scalar element no longer push the vector, the index and the value on the stack. Elements are otherwise 8-byte cells, except plain scalars, whose heap buffer packs them at their own width (`u8`/`i8`/`bool` 1 byte, `i16`/`u16` 2, `i32`/`u32`/`char`/`f32` 4); slice descriptors carry the element stride (data pointer, length, stride in bytes), so slices of packed vectors and of fixed arrays share one indexing path (the sieve below). |
 
 Instructions executed (`perf stat`, user mode), `fib(40)`, `collatz` below 3 000 000 and the sieve of 20 000 000, in
 billions:
@@ -272,8 +272,8 @@ Run time, same machine and method as the table above (medians of 5 runs; `rustc 
 them one `cmov` that writes the register), and the hash map is on the level of `g++` and 15 % behind `rustc`. `fib` and the sieve did
 not move in that pass: `fib` was bound by the call and the frame (`push rbp`, the save of `r12`, the `leave`), which a frame-pointer-free
 convention would change, and the sieve was bound by memory (20 000 000 cells of 8 bytes, 160 MB, against 20 MB in C++); the instruction
-count of its loops fell, the time did not. Since then a self-call is inlined for one level (`fib` 0.51 s to 0.40 s) and one-byte vector
-elements are packed, which took the sieve from 0.42 s to 0.19 s on the development machine (C++ 0.12 s).
+count of its loops fell, the time did not. Since then a self-call is inlined for one level (`fib` 0.51 s to 0.40 s) and scalar vector
+elements are packed at their own width, which took the sieve from 0.42 s to 0.19 s on the development machine (C++ 0.12 s).
 
 Checked: 702 of 702 tests of `tests/suite/` with the compiler built by the committed seed and with its own stage2, also with
 `RYN_REGPOISON=1`; `tools/bootstrap-native.sh` gives stage2 == stage3 (sha256), also with `RYN_REGPOISON=1`; every new test gives
@@ -284,7 +284,7 @@ in `tests/suite/collections/`: `map_matches_a_vector_model`, which runs 30 000 r
 and `String` keys against a model made of two vectors and compares them after every step.
 
 Not done: stack allocation of non-escaping heap values, a register allocator for temporaries, hoisting the header and data
-pointer of a vector out of a loop, vector elements of 2 or 4 bytes still taking an 8-byte cell (`u8`, `i8` and `bool` are packed), a
+pointer of a vector out of a loop, a
 frame without `rbp`, shrink-wrapping (saving `r12` only on the path that needs it), and recursion unrolling past one level.
 
 ### Not integrated
