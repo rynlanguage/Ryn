@@ -1,0 +1,160 @@
+// test: run
+// out: 0
+// out: 21
+// out: 63
+// out: 255
+// out: 0
+// out: 7
+// out: 9
+// out: 99
+// out: 14
+// out: true
+// out: false
+// out: 63
+// out: 7
+// out: true
+// out: false
+// out: 3
+// out: -5
+// out: 120
+// out: -5
+// out: 120
+// out: 10
+// out: 20
+// out: 30
+// out: Some(20)
+// out: None
+// out: 3
+// out: 20
+// out: 60
+// out: 648
+// out: 60
+// out: Some(63)
+// out: Some(56)
+// out: 10
+// out: 98
+// out: 4
+// out: 56
+// out: 42
+// out: 4
+// out: 3
+// out: 2
+// out: true
+// out: Some(9)
+// out: 1
+// out: 1
+// out: 3
+// exit: 0
+
+// Vectors of one-byte elements (u8, i8, bool) are packed in the heap buffer, one byte per
+// element, instead of one eight-byte cell per element. Every vector operation must agree on
+// that layout: push, index, set, take, insert, contains, reverse, sort, get, pop, clone,
+// iteration, combinators, and slices of vectors (which carry the packed stride), while
+// slices of fixed arrays keep the cell layout.
+
+fun dbl(x: u8) -> u16 => (x as u16) * 2
+fun is_even(x: u8) -> bool => x % 2 == 0
+
+fun sum_slice(values: &[u8]) -> u64 {
+    mut t: u64 = 0
+    for v in values {
+        t += v as u64
+    }
+    return t
+}
+
+fun main() {
+    mut v: Vec<u8> = Vec()
+    mut i: u64 = 0
+    while i < 10 {
+        v.push((i * 7) as u8)
+        i += 1
+    }
+    echo v[0]
+    echo v[3]
+    echo v[9]
+    v.set(3, 255 as u8)
+    echo v[3]
+    echo v.take(0)
+    echo v[0]
+    echo v.len()
+    v.insert(1, 99 as u8)
+    echo v[1]
+    echo v[2]
+    echo v.contains(99 as u8)
+    echo v.contains(123 as u8)
+    v.reverse()
+    echo v[0]
+    echo v[v.len() - 1]
+    mut b: Vec<bool> = Vec()
+    b.push(true)
+    b.push(false)
+    b.push(true)
+    echo b[0]
+    echo b[1]
+    echo b.len()
+    mut s8: Vec<i8> = Vec()
+    s8.push((-5) as i8)
+    s8.push(120 as i8)
+    echo s8[0]
+    echo s8[1]
+    s8.sort()
+    echo s8[0]
+    echo s8[1]
+    mut u: Vec<u8> = Vec()
+    u.push(30 as u8)
+    u.push(10 as u8)
+    u.push(20 as u8)
+    u.sort()
+    echo u[0]
+    echo u[1]
+    echo u[2]
+    echo u.get(1)
+    echo u.get(9)
+    mut c := u.clone()
+    echo c.len()
+    echo c[1]
+    mut total: u64 = 0
+    for x in u {
+        total += x as u64
+    }
+    echo total
+    echo sum_slice(v.as_slice())
+    mut arr: [u8; 3] = [10 as u8, 20 as u8, 30 as u8]
+    echo sum_slice(arr)
+    mut it := v.iter()
+    echo it.next()
+    echo it.next()
+    mut doubled: Vec<u16> = v.iter().map(dbl).collect()
+    echo doubled.len()
+    echo doubled[2]
+    mut evens: Vec<u8> = v.iter().filter(is_even).collect()
+    echo evens.len()
+    echo evens[0]
+    echo evens[1]
+    mut nested: Vec<Vec<u8>> = Vec()
+    mut inner: Vec<u8> = Vec()
+    inner.push(3 as u8)
+    inner.push(4 as u8)
+    nested.push(inner)
+    echo nested[0][1]
+    mut nc := nested.clone()
+    echo nc[0][0]
+    echo nc[0].len()
+    mut flags: Vec<bool> = Vec()
+    flags.push(true)
+    echo flags[0]
+    mut p: Vec<i8> = Vec()
+    p.push((-3) as i8)
+    p.push(9 as i8)
+    echo p.pop()
+    echo p.len()
+    p.get(0)
+    echo p.len()
+    mut w: Vec<u8> = Vec()
+    w.push(1 as u8)
+    w.push(2 as u8)
+    w.push(3 as u8)
+    w.push(4 as u8)
+    echo w.as_slice()[2]
+}

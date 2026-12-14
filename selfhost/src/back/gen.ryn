@@ -6456,7 +6456,9 @@ extend Gen {
         }
         return choose target {
             ir::CallTarget::SystemOp(op) => op.starts_with("Math"),
-            ir::CallTarget::Func(id) => self.inline_target_function(id, arguments.len()),
+            // A call of the function being checked is inlinable for one level: generation
+            // is depth-guarded by `inline_active`, so the checker does not recurse.
+            ir::CallTarget::Func(id) => id == function || self.inline_target_function(id, arguments.len()),
             _ => false,
         }
     }
@@ -6733,7 +6735,7 @@ extend Gen {
 
     fun call(mut self, asm: &mut x64::Asm, id: u64, arguments: Vec<u64>) -> bool {
         // A leaf function is inlined: its body is generated here, so the function itself is not generated for this call.
-        when self.in_function {
+        when self.in_function && !self.inline_active {
             kind := self.inline_kind(id, arguments.len())
             when kind == 1 {
                 return self.call_inline(asm, id, arguments)
@@ -6929,7 +6931,7 @@ extend Gen {
 
     // The address of element `index` of the vector `vec` (the address of its lowest cell), in rax, after the bounds check.
     fun vec_element_address(mut self, asm: &mut x64::Asm, element: u64, vec: u64, index: u64) -> bool {
-        cells := self.cells_of(element)
+        stride := self.vec_stride(element)
         when !self.expr(asm, vec) {
             return false
         }
@@ -6944,7 +6946,7 @@ extend Gen {
             asm.jcc(x64::Cc::ABOVE_EQUAL, self.index_error_label)
         }
         asm.load(8, false, x64::Reg::RSI, x64::Reg::RDX, 0)
-        self.scale_bytes(asm, x64::Reg::RAX, 8 * cells)
+        self.scale_bytes(asm, x64::Reg::RAX, stride)
         asm.alu_rr(1, x64::Reg::RAX, x64::Reg::RSI)
         asm.alu_ri(0, x64::Reg::RSP, 8)
         return true
@@ -7210,6 +7212,19 @@ extend Gen {
     // A vector operation. An element takes `cells_of` cells, eight bytes each, laid out as the cells of a pushed value
     // (the first cell highest), so a structure element is one block that is copied whole. A vector of scalars or Strings
     // is one array of cells. The header is {data, len, capacity}, with the data from malloc and grown by realloc.
+    // Bytes per element in a Vec heap buffer: plain scalars of width 1 (u8, i8, bool) pack;
+    // everything else keeps one 8-byte cell per element cell. Slice descriptors carry this
+    // stride, and array slices keep the cell stride, so both origins share `slice_index`.
+    fun vec_stride(self, element: u64) -> u64 {
+        when self.is_cell(element) && !self.is_str(element) && !self.has_owners(element) {
+            w := width_of(self.word(element))
+            when w == 1 {
+                return w
+            }
+        }
+        return 8 * self.cells_of(element)
+    }
+
     fun vec_op(mut self, asm: &mut x64::Asm, op: String, element: u64, arguments: Vec<u64>) -> bool {
         when self.destructor_element(element) {
             return self.vec_of_destructors(asm, op, element, arguments)
@@ -7268,7 +7283,7 @@ extend Gen {
                 asm.store(8, x64::Reg::RCX, x64::Reg::RSP, 0)
                 asm.load(8, false, x64::Reg::RAX, x64::Reg::RSP, 8)
                 asm.load(8, false, x64::Reg::RDI, x64::Reg::RAX, 0)
-                self.scale_bytes(asm, x64::Reg::RCX, 8 * cells)
+                self.scale_bytes(asm, x64::Reg::RCX, self.vec_stride(element))
                 asm.alu_rr(1, x64::Reg::RDI, x64::Reg::RCX)
                 asm.alu_ri(0, x64::Reg::RDI, (8 * (cells - 1)) as i64)
                 asm.call_label(self.value_drop_routine(asm, element, false))
@@ -7700,8 +7715,7 @@ extend Gen {
     // The body of a vector clone: the header in rdi is copied with its elements, each owned cell of the copy is replaced by
     // its clone, and the copy's header is left in rax.
     fun emit_vec_clone(mut self, asm: &mut x64::Asm, element: u64) -> bool {
-        cells := self.cells_of(element)
-        bytes := 8 * cells
+        bytes := self.vec_stride(element)
         owned := self.owned_cells(element)
         when owned.is_none() {
             return self.fail("a vector clone of owned elements")
@@ -7794,6 +7808,7 @@ extend Gen {
     // is grown by realloc; then the value's cells are copied to the end.
     fun vec_push(mut self, asm: &mut x64::Asm, element: u64, vec: u64, value: u64) -> bool {
         cells := self.cells_of(element)
+        stride := self.vec_stride(element)
         when !self.expr(asm, vec) {
             return false
         }
@@ -7818,7 +7833,7 @@ extend Gen {
             self.grow_capacity(asm)
             asm.store(8, x64::Reg::RAX, x64::Reg::RDX, 16)
             asm.mov_rr(x64::Reg::RSI, x64::Reg::RAX)
-            asm.shift_ri(4, x64::Reg::RSI, 3)
+            self.scale_bytes(asm, x64::Reg::RSI, stride)
             asm.load(8, false, x64::Reg::RDI, x64::Reg::RDX, 0)
             asm.push(x64::Reg::RDX)
             asm.push(x64::Reg::R9)
@@ -7829,7 +7844,10 @@ extend Gen {
             asm.load(8, false, x64::Reg::RCX, x64::Reg::RDX, 8)
             asm.bind(room)
             asm.load(8, false, x64::Reg::RSI, x64::Reg::RDX, 0)
-            asm.indexed(true, x64::Reg::R9, x64::Reg::RSI, x64::Reg::RCX)
+            asm.mov_rr(x64::Reg::RDI, x64::Reg::RCX)
+            self.scale_bytes(asm, x64::Reg::RDI, stride)
+            asm.alu_rr(1, x64::Reg::RDI, x64::Reg::RSI)
+            asm.store(stride, x64::Reg::R9, x64::Reg::RDI, 0)
             asm.alu_ri(0, x64::Reg::RCX, 1)
             asm.store(8, x64::Reg::RCX, x64::Reg::RDX, 8)
             return true
@@ -7848,7 +7866,7 @@ extend Gen {
         self.grow_capacity(asm)
         asm.store(8, x64::Reg::RAX, x64::Reg::RDX, 16)
         asm.mov_rr(x64::Reg::RSI, x64::Reg::RAX)
-        self.scale_bytes(asm, x64::Reg::RSI, 8 * cells)
+        self.scale_bytes(asm, x64::Reg::RSI, stride)
         asm.load(8, false, x64::Reg::RDI, x64::Reg::RDX, 0)
         self.aligned_call(asm, String("realloc"))
         asm.load(8, false, x64::Reg::RDX, x64::Reg::RSP, (8 * cells) as i64)
@@ -7858,10 +7876,15 @@ extend Gen {
         asm.load(8, false, x64::Reg::RDX, x64::Reg::RSP, (8 * cells) as i64)
         asm.load(8, false, x64::Reg::RCX, x64::Reg::RDX, 8)
         asm.mov_rr(x64::Reg::RDI, x64::Reg::RCX)
-        self.scale_bytes(asm, x64::Reg::RDI, 8 * cells)
+        self.scale_bytes(asm, x64::Reg::RDI, stride)
         asm.load(8, false, x64::Reg::RSI, x64::Reg::RDX, 0)
         asm.alu_rr(1, x64::Reg::RDI, x64::Reg::RSI)
-        self.copy_block(asm, x64::Reg::RSP, x64::Reg::RDI, cells)
+        when stride == 8 * cells {
+            self.copy_block(asm, x64::Reg::RSP, x64::Reg::RDI, cells)
+        } else {
+            asm.load(8, false, x64::Reg::RAX, x64::Reg::RSP, 0)
+            asm.store(stride, x64::Reg::RAX, x64::Reg::RDI, 0)
+        }
         asm.alu_ri(0, x64::Reg::RCX, 1)
         asm.store(8, x64::Reg::RCX, x64::Reg::RDX, 8)
         asm.alu_ri(0, x64::Reg::RSP, (8 * (cells + 1)) as i64)
@@ -8242,7 +8265,13 @@ extend Gen {
                     index_register = x64::Reg::RCX
                 }
                 asm.load(8, false, x64::Reg::RDI, x64::Reg::RDX, 0)
-                asm.indexed(true, x64::Reg::R9, x64::Reg::RDI, index_register)
+                when self.vec_stride(element) == 8 {
+                    asm.indexed(true, x64::Reg::R9, x64::Reg::RDI, index_register)
+                } else {
+                    // A packed byte element: store one byte at data + index.
+                    asm.alu_rr(1, x64::Reg::RDI, index_register)
+                    asm.store(self.vec_stride(element), x64::Reg::R9, x64::Reg::RDI, 0)
+                }
                 return true
             }
             self.load_stable_operand(asm, index, x64::Reg::RCX)
@@ -8251,10 +8280,10 @@ extend Gen {
                 asm.alu_rr(57, x64::Reg::RCX, x64::Reg::RDI)
                 asm.jcc(x64::Cc::ABOVE_EQUAL, self.set_error_label)
             }
-            asm.shift_ri(4, x64::Reg::RCX, 3)
+            self.scale_bytes(asm, x64::Reg::RCX, self.vec_stride(element))
             asm.load(8, false, x64::Reg::RDI, x64::Reg::RDX, 0)
             asm.alu_rr(1, x64::Reg::RCX, x64::Reg::RDI)
-            asm.store(8, x64::Reg::R9, x64::Reg::RCX, 0)
+            asm.store(self.vec_stride(element), x64::Reg::R9, x64::Reg::RCX, 0)
             return true
         }
         when !self.expr(asm, vec) {
@@ -8274,8 +8303,9 @@ extend Gen {
         asm.load(8, false, x64::Reg::RDI, x64::Reg::RDX, 8)
         asm.alu_rr(57, x64::Reg::RCX, x64::Reg::RDI)
         asm.jcc(x64::Cc::ABOVE_EQUAL, self.set_error_label)
+        stride := self.vec_stride(element)
         asm.mov_rr(x64::Reg::R8, x64::Reg::RCX)
-        self.scale_bytes(asm, x64::Reg::R8, 8 * cells)
+        self.scale_bytes(asm, x64::Reg::R8, stride)
         asm.load(8, false, x64::Reg::RDI, x64::Reg::RDX, 0)
         asm.alu_rr(1, x64::Reg::R8, x64::Reg::RDI)
         when self.has_owners(element) {
@@ -8284,7 +8314,12 @@ extend Gen {
             asm.call_label(self.value_drop_routine(asm, element, false))
             asm.pop(x64::Reg::R8)
         }
-        self.copy_block(asm, x64::Reg::RSP, x64::Reg::R8, cells)
+        when stride == 8 * cells {
+            self.copy_block(asm, x64::Reg::RSP, x64::Reg::R8, cells)
+        } else {
+            asm.load(8, false, x64::Reg::RAX, x64::Reg::RSP, 0)
+            asm.store(stride, x64::Reg::RAX, x64::Reg::R8, 0)
+        }
         asm.alu_ri(0, x64::Reg::RSP, (8 * (cells + 2)) as i64)
         return true
     }
@@ -8308,22 +8343,33 @@ extend Gen {
         self.fail_exit(asm, String("Ryn runtime error: Vec index is out of bounds\n"))
         asm.bind(in_range)
         // r8 is the element's address, r10 the bytes of the elements after it, and the length drops by one.
+        stride := self.vec_stride(element)
         asm.mov_rr(x64::Reg::R8, x64::Reg::RAX)
-        self.scale_bytes(asm, x64::Reg::R8, 8 * cells)
+        self.scale_bytes(asm, x64::Reg::R8, stride)
         asm.load(8, false, x64::Reg::R9, x64::Reg::RDX, 0)
         asm.alu_rr(1, x64::Reg::R8, x64::Reg::R9)
         asm.mov_rr(x64::Reg::R10, x64::Reg::RDI)
         asm.alu_rr(41, x64::Reg::R10, x64::Reg::RAX)
         asm.alu_ri(5, x64::Reg::R10, 1)
-        self.scale_bytes(asm, x64::Reg::R10, 8 * cells)
+        self.scale_bytes(asm, x64::Reg::R10, stride)
         asm.alu_ri(5, x64::Reg::RDI, 1)
         asm.store(8, x64::Reg::RDI, x64::Reg::RDX, 8)
         asm.alu_ri(0, x64::Reg::RSP, 8)
         // The element is copied to the stack, and the elements after it move down over it.
         asm.alu_ri(5, x64::Reg::RSP, (8 * cells) as i64)
-        self.copy_block(asm, x64::Reg::R8, x64::Reg::RSP, cells)
+        when stride == 8 * cells {
+            self.copy_block(asm, x64::Reg::R8, x64::Reg::RSP, cells)
+        } else {
+            // A packed byte element, loaded extended into its stack cell.
+            signed := choose self.program.types[element] {
+                ir::IrTy::Scalar(word) => is_signed_word(word),
+                _ => false,
+            }
+            asm.load(stride, signed, x64::Reg::RAX, x64::Reg::R8, 0)
+            asm.store(8, x64::Reg::RAX, x64::Reg::RSP, 0)
+        }
         asm.mov_rr(x64::Reg::RDI, x64::Reg::R8)
-        asm.lea(x64::Reg::RSI, x64::Reg::R8, (8 * cells) as i64)
+        asm.lea(x64::Reg::RSI, x64::Reg::R8, stride as i64)
         asm.mov_rr(x64::Reg::RDX, x64::Reg::R10)
         self.aligned_call(asm, String("memmove"))
         when self.is_cell(element) {
@@ -8361,10 +8407,11 @@ extend Gen {
         room := asm.new_label()
         asm.alu_rr(57, x64::Reg::RDI, x64::Reg::RAX)
         asm.jcc(x64::Cc::BELOW, room)
+        stride := self.vec_stride(element)
         self.grow_capacity(asm)
         asm.store(8, x64::Reg::RAX, x64::Reg::RDX, 16)
         asm.mov_rr(x64::Reg::RSI, x64::Reg::RAX)
-        self.scale_bytes(asm, x64::Reg::RSI, 8 * cells)
+        self.scale_bytes(asm, x64::Reg::RSI, stride)
         asm.load(8, false, x64::Reg::RDI, x64::Reg::RDX, 0)
         self.aligned_call(asm, String("realloc"))
         asm.load(8, false, x64::Reg::RDX, x64::Reg::RSP, (8 * (cells + 1)) as i64)
@@ -8377,14 +8424,14 @@ extend Gen {
         asm.load(8, false, x64::Reg::RDI, x64::Reg::RDX, 8)
         asm.mov_rr(x64::Reg::R10, x64::Reg::RDI)
         asm.alu_rr(41, x64::Reg::R10, x64::Reg::RCX)
-        self.scale_bytes(asm, x64::Reg::R10, 8 * cells)
+        self.scale_bytes(asm, x64::Reg::R10, stride)
         asm.alu_ri(0, x64::Reg::RDI, 1)
         asm.store(8, x64::Reg::RDI, x64::Reg::RDX, 8)
         asm.mov_rr(x64::Reg::R8, x64::Reg::RCX)
-        self.scale_bytes(asm, x64::Reg::R8, 8 * cells)
+        self.scale_bytes(asm, x64::Reg::R8, stride)
         asm.load(8, false, x64::Reg::R9, x64::Reg::RDX, 0)
         asm.alu_rr(1, x64::Reg::R8, x64::Reg::R9)
-        asm.lea(x64::Reg::RDI, x64::Reg::R8, (8 * cells) as i64)
+        asm.lea(x64::Reg::RDI, x64::Reg::R8, stride as i64)
         asm.mov_rr(x64::Reg::RSI, x64::Reg::R8)
         asm.mov_rr(x64::Reg::RDX, x64::Reg::R10)
         self.aligned_call(asm, String("memmove"))
@@ -8392,10 +8439,15 @@ extend Gen {
         asm.load(8, false, x64::Reg::RDX, x64::Reg::RSP, (8 * (cells + 1)) as i64)
         asm.load(8, false, x64::Reg::RCX, x64::Reg::RSP, (8 * cells) as i64)
         asm.mov_rr(x64::Reg::R8, x64::Reg::RCX)
-        self.scale_bytes(asm, x64::Reg::R8, 8 * cells)
+        self.scale_bytes(asm, x64::Reg::R8, stride)
         asm.load(8, false, x64::Reg::R9, x64::Reg::RDX, 0)
         asm.alu_rr(1, x64::Reg::R8, x64::Reg::R9)
-        self.copy_block(asm, x64::Reg::RSP, x64::Reg::R8, cells)
+        when stride == 8 * cells {
+            self.copy_block(asm, x64::Reg::RSP, x64::Reg::R8, cells)
+        } else {
+            asm.load(8, false, x64::Reg::RAX, x64::Reg::RSP, 0)
+            asm.store(stride, x64::Reg::RAX, x64::Reg::R8, 0)
+        }
         asm.alu_ri(0, x64::Reg::RSP, (8 * (cells + 2)) as i64)
         return true
     }
@@ -8416,7 +8468,18 @@ extend Gen {
                 self.load_stable_operand(asm, index, x64::Reg::RCX)
                 index_register = x64::Reg::RCX
             }
-            asm.indexed(false, x64::Reg::RAX, x64::Reg::RDX, index_register)
+            stride := self.vec_stride(element)
+            when stride == 8 {
+                asm.indexed(false, x64::Reg::RAX, x64::Reg::RDX, index_register)
+            } else {
+                // A packed byte element: the address is data + index, and one byte is loaded extended.
+                signed := choose self.program.types[element] {
+                    ir::IrTy::Scalar(word) => is_signed_word(word),
+                    _ => false,
+                }
+                asm.alu_rr(1, x64::Reg::RDX, index_register)
+                asm.load(stride, signed, x64::Reg::RAX, x64::Reg::RDX, 0)
+            }
             return true
         }
         // An index that is a constant or a local nothing else can change is read after the vector, so the vector need not wait
@@ -8438,7 +8501,8 @@ extend Gen {
             asm.jcc(x64::Cc::ABOVE_EQUAL, self.index_error_label)
         }
         asm.load(8, false, x64::Reg::RSI, x64::Reg::RDX, 0)
-        self.scale_bytes(asm, x64::Reg::RAX, 8 * cells)
+        stride := self.vec_stride(element)
+        self.scale_bytes(asm, x64::Reg::RAX, stride)
         asm.alu_rr(1, x64::Reg::RSI, x64::Reg::RAX)
         when !direct {
             asm.alu_ri(0, x64::Reg::RSP, 8)
@@ -8449,7 +8513,16 @@ extend Gen {
             copies = owned.unwrap()
         }
         when self.is_cell(element) {
-            asm.load(8, false, x64::Reg::RAX, x64::Reg::RSI, 0)
+            when stride == 8 * cells {
+                asm.load(8, false, x64::Reg::RAX, x64::Reg::RSI, 0)
+            } else {
+                // A packed byte element, loaded extended to a cell.
+                signed := choose self.program.types[element] {
+                    ir::IrTy::Scalar(word) => is_signed_word(word),
+                    _ => false,
+                }
+                asm.load(stride, signed, x64::Reg::RAX, x64::Reg::RSI, 0)
+            }
             // A String, vector or enum element is copied with what it owns, as the runtime's indexing copies it: the value
             // read must not share memory with the vector.
             when copies.len() == 3 {
@@ -9295,6 +9368,11 @@ extend Gen {
     // less than the other, and a scalar equal when its word is. The frame holds the index, the value and the vector.
     fun vec_contains(mut self, asm: &mut x64::Asm, element: u64, vec: u64, value: u64) -> bool {
         text := self.is_string(element)
+        stride := self.vec_stride(element)
+        signed := choose self.program.types[element] {
+            ir::IrTy::Scalar(word) => is_signed_word(word),
+            _ => false,
+        }
         when !self.expr(asm, vec) {
             return false
         }
@@ -9319,9 +9397,13 @@ extend Gen {
         asm.jcc(x64::Cc::ABOVE_EQUAL, missing)
         asm.load(8, false, x64::Reg::RSI, x64::Reg::RDX, 0)
         asm.mov_rr(x64::Reg::RAX, x64::Reg::RCX)
-        self.scale8(asm, x64::Reg::RAX)
+        self.scale_bytes(asm, x64::Reg::RAX, stride)
         asm.alu_rr(1, x64::Reg::RAX, x64::Reg::RSI)
-        asm.load(8, false, x64::Reg::R8, x64::Reg::RAX, 0)
+        when stride == 8 {
+            asm.load(8, false, x64::Reg::R8, x64::Reg::RAX, 0)
+        } else {
+            asm.load(stride, signed, x64::Reg::R8, x64::Reg::RAX, 0)
+        }
         when text {
             asm.load(8, false, x64::Reg::RDI, x64::Reg::RSP, 8)
             asm.mov_rr(x64::Reg::RSI, x64::Reg::R8)
@@ -9386,18 +9468,23 @@ extend Gen {
         asm.alu_rr(41, x64::Reg::RCX, x64::Reg::R8)
         asm.alu_rr(57, x64::Reg::R8, x64::Reg::RCX)
         asm.jcc(x64::Cc::ABOVE_EQUAL, done)
+        stride := self.vec_stride(element)
+        mut width: u64 = 8
+        when stride != 8 * cells {
+            width = stride
+        }
         asm.mov_rr(x64::Reg::RSI, x64::Reg::R8)
-        self.scale_bytes(asm, x64::Reg::RSI, 8 * cells)
+        self.scale_bytes(asm, x64::Reg::RSI, stride)
         asm.alu_rr(1, x64::Reg::RSI, x64::Reg::R10)
         asm.mov_rr(x64::Reg::RDX, x64::Reg::RCX)
-        self.scale_bytes(asm, x64::Reg::RDX, 8 * cells)
+        self.scale_bytes(asm, x64::Reg::RDX, stride)
         asm.alu_rr(1, x64::Reg::RDX, x64::Reg::R10)
         mut cell: u64 = 0
         while cell < cells {
-            asm.load(8, false, x64::Reg::RAX, x64::Reg::RSI, (8 * cell) as i64)
-            asm.load(8, false, x64::Reg::R11, x64::Reg::RDX, (8 * cell) as i64)
-            asm.store(8, x64::Reg::R11, x64::Reg::RSI, (8 * cell) as i64)
-            asm.store(8, x64::Reg::RAX, x64::Reg::RDX, (8 * cell) as i64)
+            asm.load(width, false, x64::Reg::RAX, x64::Reg::RSI, (8 * cell) as i64)
+            asm.load(width, false, x64::Reg::R11, x64::Reg::RDX, (8 * cell) as i64)
+            asm.store(width, x64::Reg::R11, x64::Reg::RSI, (8 * cell) as i64)
+            asm.store(width, x64::Reg::RAX, x64::Reg::RDX, (8 * cell) as i64)
             cell += 1
         }
         asm.alu_ri(0, x64::Reg::R8, 1)
@@ -9411,6 +9498,11 @@ extend Gen {
         signed := choose self.program.types[element] {
             ir::IrTy::Scalar(word) => is_signed_word(word),
             _ => false,
+        }
+        stride := self.vec_stride(element)
+        mut width: u64 = 8
+        when stride != 8 {
+            width = stride
         }
         when !self.expr(asm, vec) {
             return false
@@ -9429,9 +9521,9 @@ extend Gen {
         asm.jcc(x64::Cc::ABOVE_EQUAL, done)
         asm.load(8, false, x64::Reg::RSI, x64::Reg::RDX, 0)
         asm.mov_rr(x64::Reg::RAX, x64::Reg::RCX)
-        self.scale8(asm, x64::Reg::RAX)
+        self.scale_bytes(asm, x64::Reg::RAX, stride)
         asm.alu_rr(1, x64::Reg::RAX, x64::Reg::RSI)
-        asm.load(8, false, x64::Reg::R8, x64::Reg::RAX, 0)
+        asm.load(width, signed, x64::Reg::R8, x64::Reg::RAX, 0)
         asm.store(8, x64::Reg::R8, x64::Reg::RSP, 24)
         asm.store(8, x64::Reg::RCX, x64::Reg::RSP, 16)
         inner := asm.new_label()
@@ -9444,9 +9536,9 @@ extend Gen {
         asm.load(8, false, x64::Reg::RSI, x64::Reg::RDX, 0)
         asm.mov_rr(x64::Reg::RAX, x64::Reg::RCX)
         asm.alu_ri(5, x64::Reg::RAX, 1)
-        self.scale8(asm, x64::Reg::RAX)
+        self.scale_bytes(asm, x64::Reg::RAX, stride)
         asm.alu_rr(1, x64::Reg::RAX, x64::Reg::RSI)
-        asm.load(8, false, x64::Reg::R10, x64::Reg::RAX, 0)
+        asm.load(width, signed, x64::Reg::R10, x64::Reg::RAX, 0)
         asm.load(8, false, x64::Reg::R8, x64::Reg::RSP, 24)
         // The key moves before the previous element only when it is less.
         when text {
@@ -9477,10 +9569,10 @@ extend Gen {
         asm.load(8, false, x64::Reg::RDX, x64::Reg::RSP, 0)
         asm.load(8, false, x64::Reg::RSI, x64::Reg::RDX, 0)
         asm.mov_rr(x64::Reg::RAX, x64::Reg::RCX)
-        self.scale8(asm, x64::Reg::RAX)
+        self.scale_bytes(asm, x64::Reg::RAX, stride)
         asm.alu_rr(1, x64::Reg::RAX, x64::Reg::RSI)
-        asm.load(8, false, x64::Reg::R10, x64::Reg::RAX, -8)
-        asm.store(8, x64::Reg::R10, x64::Reg::RAX, 0)
+        asm.load(width, signed, x64::Reg::R10, x64::Reg::RAX, (0 as i64) - (stride as i64))
+        asm.store(width, x64::Reg::R10, x64::Reg::RAX, 0)
         asm.alu_ri(5, x64::Reg::RCX, 1)
         asm.store(8, x64::Reg::RCX, x64::Reg::RSP, 16)
         asm.jmp(inner)
@@ -9489,10 +9581,10 @@ extend Gen {
         asm.load(8, false, x64::Reg::RDX, x64::Reg::RSP, 0)
         asm.load(8, false, x64::Reg::RSI, x64::Reg::RDX, 0)
         asm.mov_rr(x64::Reg::RAX, x64::Reg::RCX)
-        self.scale8(asm, x64::Reg::RAX)
+        self.scale_bytes(asm, x64::Reg::RAX, stride)
         asm.alu_rr(1, x64::Reg::RAX, x64::Reg::RSI)
         asm.load(8, false, x64::Reg::R8, x64::Reg::RSP, 24)
-        asm.store(8, x64::Reg::R8, x64::Reg::RAX, 0)
+        asm.store(width, x64::Reg::R8, x64::Reg::RAX, 0)
         asm.load(8, false, x64::Reg::RCX, x64::Reg::RSP, 8)
         asm.alu_ri(0, x64::Reg::RCX, 1)
         asm.store(8, x64::Reg::RCX, x64::Reg::RSP, 8)
@@ -11900,7 +11992,15 @@ extend Gen {
         some := self.variant_tag(option, String("Some")).unwrap()
         none := self.variant_tag(option, String("None")).unwrap()
         cells := self.cells_of(element)
-        bytes := 8 * cells
+        bytes := self.vec_stride(element)
+        signed := choose self.program.types[element] {
+            ir::IrTy::Scalar(word) => is_signed_word(word),
+            _ => false,
+        }
+        mut width: u64 = 8
+        when bytes != 8 * cells {
+            width = bytes
+        }
         resolved := asm.new_label()
         absent := asm.new_label()
         done := asm.new_label()
@@ -11953,7 +12053,7 @@ extend Gen {
         asm.alu_rr(1, x64::Reg::RSI, x64::Reg::RCX)
         mut memory: u64 = 0
         while memory < cells {
-            asm.load(8, false, x64::Reg::R8, x64::Reg::RSI, (8 * memory) as i64)
+            asm.load(width, signed, x64::Reg::R8, x64::Reg::RSI, (8 * memory) as i64)
             asm.store(8, x64::Reg::R8, x64::Reg::RAX, (8 * (1 + cells - 1 - memory)) as i64)
             memory += 1
         }
@@ -14157,7 +14257,7 @@ extend Gen {
             return self.array_cells(ty)
         }
         when self.slice_element(ty).is_some() {
-            return 2
+            return 3
         }
         when self.is_cell(ty) {
             return 1
@@ -14174,7 +14274,7 @@ extend Gen {
             return self.array_cells(ty)
         }
         when self.slice_element(ty).is_some() {
-            return 2
+            return 3
         }
         return choose self.program.types[ty] {
             ir::IrTy::StructTy(id) => self.program.structs[id].slot_count,
@@ -14624,6 +14724,7 @@ extend Gen {
         when local.is_some() {
             asm.load(8, false, x64::Reg::RAX, x64::Reg::RBP, slot_disp(local.unwrap()))
             asm.load(8, false, x64::Reg::RDX, x64::Reg::RBP, slot_disp(local.unwrap() + 1))
+            asm.load(8, false, x64::Reg::RCX, x64::Reg::RBP, slot_disp(local.unwrap() + 2))
             return true
         }
         return choose self.program.exprs[value] {
@@ -14650,6 +14751,7 @@ extend Gen {
         when length == 0 {
             asm.mov_rr(x64::Reg::RAX, x64::Reg::RBP)
             asm.mov_ri(x64::Reg::RDX, 0)
+            asm.mov_ri(x64::Reg::RCX, 8 * cells)
             return true
         }
         mut slot: u64 = 0
@@ -14667,6 +14769,7 @@ extend Gen {
         }
         asm.lea(x64::Reg::RAX, x64::Reg::RBP, slot_disp(slot + length * cells - 1))
         asm.mov_ri(x64::Reg::RDX, length)
+        asm.mov_ri(x64::Reg::RCX, 8 * cells)
         return true
     }
 
@@ -14676,7 +14779,7 @@ extend Gen {
         when arguments.len() != 3 {
             return self.fail("a vector slice with this number of arguments")
         }
-        stride := self.cells_of(element) * 8
+        stride := self.vec_stride(element)
         when stride == 0 {
             return self.fail("a vector slice of this element type")
         }
@@ -14710,6 +14813,7 @@ extend Gen {
         asm.alu_rr(1, x64::Reg::RSI, x64::Reg::RCX)
         asm.mov_rr(x64::Reg::RAX, x64::Reg::RSI)
         asm.mov_rr(x64::Reg::RDX, x64::Reg::R9)
+        asm.mov_ri(x64::Reg::RCX, stride)
         asm.jmp(done)
         asm.bind(bad_start)
         self.fail_exit(asm, String("Ryn runtime error: Vec slice start is out of bounds\n"))
@@ -14725,6 +14829,7 @@ extend Gen {
         }
         asm.store(8, x64::Reg::RAX, x64::Reg::RBP, slot_disp(base))
         asm.store(8, x64::Reg::RDX, x64::Reg::RBP, slot_disp(base + 1))
+        asm.store(8, x64::Reg::RCX, x64::Reg::RBP, slot_disp(base + 2))
         return true
     }
 
@@ -14734,6 +14839,7 @@ extend Gen {
         }
         asm.push(x64::Reg::RAX)
         asm.push(x64::Reg::RDX)
+        asm.push(x64::Reg::RCX)
         return true
     }
 
@@ -14759,14 +14865,16 @@ extend Gen {
         }
         asm.push(x64::Reg::RAX)
         asm.push(x64::Reg::RDX)
+        asm.push(x64::Reg::RCX)
         when !self.expr(asm, index) {
             return false
         }
+        asm.pop(x64::Reg::R8)
         asm.pop(x64::Reg::RDX)
         asm.pop(x64::Reg::RCX)
         asm.alu_rr(57, x64::Reg::RAX, x64::Reg::RDX)
         asm.jcc(x64::Cc::ABOVE_EQUAL, self.index_error_label)
-        self.scale_bytes(asm, x64::Reg::RAX, 8 * cells)
+        asm.imul_rr(x64::Reg::RAX, x64::Reg::R8)
         asm.alu_rr(1, x64::Reg::RCX, x64::Reg::RAX)
         asm.mov_rr(x64::Reg::RAX, x64::Reg::RCX)
         return true
@@ -14787,14 +14895,16 @@ extend Gen {
         }
         asm.push(x64::Reg::RAX)
         asm.push(x64::Reg::RDX)
+        asm.push(x64::Reg::RCX)
         when !self.expr(asm, index) {
             return false
         }
+        asm.pop(x64::Reg::R8)
         asm.pop(x64::Reg::RDX)
         asm.pop(x64::Reg::RCX)
         asm.alu_rr(57, x64::Reg::RAX, x64::Reg::RDX)
         asm.jcc(x64::Cc::ABOVE_EQUAL, self.index_error_label)
-        self.scale_bytes(asm, x64::Reg::RAX, 8)
+        asm.imul_rr(x64::Reg::RAX, x64::Reg::R8)
         asm.alu_rr(1, x64::Reg::RCX, x64::Reg::RAX)
         asm.load(8, false, x64::Reg::RDI, x64::Reg::RCX, 0)
         asm.call_label(self.copy_routine(asm, copies[1], copies[2]))
@@ -14813,14 +14923,16 @@ extend Gen {
         }
         asm.push(x64::Reg::RAX)
         asm.push(x64::Reg::RDX)
+        asm.push(x64::Reg::RCX)
         when !self.expr(asm, index) {
             return false
         }
+        asm.pop(x64::Reg::R8)
         asm.pop(x64::Reg::RDX)
         asm.pop(x64::Reg::RCX)
         asm.alu_rr(57, x64::Reg::RAX, x64::Reg::RDX)
         asm.jcc(x64::Cc::ABOVE_EQUAL, self.index_error_label)
-        self.scale_bytes(asm, x64::Reg::RAX, 8)
+        asm.imul_rr(x64::Reg::RAX, x64::Reg::R8)
         asm.alu_rr(1, x64::Reg::RCX, x64::Reg::RAX)
         when address {
             asm.mov_rr(x64::Reg::RAX, x64::Reg::RCX)

@@ -2248,7 +2248,8 @@ extend Lowering {
     }
 
     // Allocates the slots a value of `ty` takes, as `sema` does: `str` takes a pointer and a
-    // length, and each scalar takes one. Each slot adds one addressed entry, so a `str` or a slice adds two.
+    // length, a slice takes a pointer, a length and a stride, and each scalar takes one. Each
+    // slot adds one addressed entry, so a `str` adds two and a slice three.
     fun allocate(mut self, ty: String) -> Result<u64, String> {
         when struct_id_of(ty.clone()).is_some() {
             id := struct_id_of(ty).unwrap()
@@ -2344,8 +2345,11 @@ extend Lowering {
             self.owners.push(String(""))
             self.local_types.push(String("I64"))
             self.owners.push(String(""))
+            self.local_types.push(String("I64"))
+            self.owners.push(String(""))
             self.addressed_types.push(String(""))
-            self.next_slot += 2
+            self.addressed_types.push(String(""))
+            self.next_slot += 3
             return Result::Ok(slot)
         }
         when ty == "OwnedString" {
@@ -2431,8 +2435,12 @@ extend Lowering {
 
     // The slots a value of `ty` occupies: two for `str`, one for a scalar, and the sum for a structure.
     fun slot_count(self, ty: String) -> u64 {
-        when ty == "Str" || is_slice_word(ty.clone()) {
+        when ty == "Str" {
             return 2
+        }
+        when is_slice_word(ty.clone()) {
+            // A slice descriptor is data pointer, length, and element stride in bytes.
+            return 3
         }
         when array_parts(ty.clone()).is_some() {
             parts := array_parts(ty).unwrap()
