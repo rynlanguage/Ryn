@@ -166,6 +166,7 @@ pub struct StructInfo {
     field_names: Vec<String>,
     field_types: Vec<String>,
     field_public: Vec<u64>,
+    is_union: u64,
     field_defaults: Vec<u64>,
     repr_c: u64,
     derives_clone: u64,
@@ -2435,6 +2436,30 @@ extend Lowering {
     }
 
     // The slots a value of `ty` occupies: two for `str`, one for a scalar, and the sum for a structure.
+    // Whether a type may be a union field: a scalar, or a plain structure of such (arrays keep their own
+    // reversed cell layout in values, which is not the byte overlap a union promises).
+    fun union_field_ok(self, ty: String, depth: u64) -> bool {
+        when depth > 64 { return false }
+        when self.move_only_value(ty.clone(), 0) { return false }
+        when is_integer_word(ty.clone()) || ty == "Bool" || ty == "Char" || ty == "F32" || ty == "F64" {
+            return true
+        }
+        when ty.starts_with("RawPointer ") {
+            return true
+        }
+        id := struct_id_of(ty.clone())
+        when id.is_none() {
+            return false
+        }
+        mut ok: bool = true
+        for field_ty in self.structs[id.unwrap()].field_types.clone() {
+            when !self.union_field_ok(field_ty, depth + 1) {
+                ok = false
+            }
+        }
+        return ok
+    }
+
     fun slot_count(self, ty: String) -> u64 {
         when ty == "Str" {
             return 2
@@ -2452,7 +2477,15 @@ extend Lowering {
             mut total: u64 = 0
             mut field: u64 = 0
             while field < self.structs[id].field_types.len() {
-                total += self.slot_count(self.structs[id].field_types[field].clone())
+                count := self.slot_count(self.structs[id].field_types[field].clone())
+                when self.structs[id].is_union == 1 {
+                    // Union fields overlap: the size is the largest field, not the sum.
+                    when count > total {
+                        total = count
+                    }
+                } else {
+                    total += count
+                }
                 field += 1
             }
             return total
@@ -2461,6 +2494,10 @@ extend Lowering {
     }
 
     fun field_offset(self, id: u64, field: u64) -> u64 {
+        when self.structs[id].is_union == 1 {
+            // Every union field sits at offset 0.
+            return 0
+        }
         mut offset: u64 = 0
         mut earlier: u64 = 0
         while earlier < field {
@@ -4763,6 +4800,112 @@ extend Lowering {
     // `Struct { name: value, ... }`: the fields in the order written, each with its index. As the bootstrap
     // does, each written field is checked in turn (`R0225` unknown, `R0228` repeated, `R0205` wrong type), and
     // then the first field left out is reported (`R0229`).
+    // The IR text of a zero value of a plain type word (for the unwritten fields of a union literal).
+    fun zero_value_text(self, ty: String) -> String {
+        when is_integer_word(ty.clone()) || ty == "Bool" || ty == "Char" {
+            return join(words3(String("Integer"), String("0"), ty.clone()))
+        }
+        when ty == "F32" || ty == "F64" {
+            return join(words3(String("Float"), String("0"), ty.clone()))
+        }
+        parts := array_parts(ty.clone())
+        when parts.is_some() {
+            elem_zero := self.zero_value_text(parts.unwrap()[0].clone())
+            mut tokens: Vec<String> = Vec()
+            tokens.push(String("ArrayValue"))
+            tokens.push(num(array_length_of(parts.unwrap())))
+            mut at: u64 = 0
+            while at < array_length_of(parts.unwrap()) {
+                tokens.push(elem_zero.clone())
+                at += 1
+            }
+            return join(tokens)
+        }
+        id := struct_id_of(ty.clone())
+        when id.is_some() {
+            mut tokens: Vec<String> = Vec()
+            tokens.push(String("StructValue"))
+            tokens.push(num(id.unwrap()))
+            tokens.push(num(self.structs[id.unwrap()].field_types.len()))
+            mut f: u64 = 0
+            while f < self.structs[id.unwrap()].field_types.len() {
+                tokens.push(num(f))
+                tokens.push(self.zero_value_text(self.structs[id.unwrap()].field_types[f].clone()))
+                f += 1
+            }
+            return join(tokens)
+        }
+        // Raw pointers and references: the null value.
+        return join(words3(String("Integer"), String("0"), ty.clone()))
+    }
+
+    // A union literal: at most one field may be written (none, for the zero union). Every field is emitted
+    // (the backend expects a full field list), the unwritten ones as zeros first and the written field last,
+    // so the written bytes end up on top of the shared storage.
+    fun union_literal(mut self, id: u64, name: String, fields: Vec<u64>, span: ast::Span, ty: String) -> Result<Lowered, String> {
+        mut written_field: u64 = 18446744073709551615
+        mut written_value := Lowered { text: String(""), ty: String("") }
+        mut position: u64 = 0
+        while position < fields.len() {
+            init := self.program.inits[fields[position]]
+            when init.name == "$rest" {
+                return Result::Err(diagnostic("R0265", span.start, span.end, String("`..base` spread in a union literal"), String("initialize the union field directly")))
+            }
+            field_found := self.field_index(id, init.name.clone())
+            when field_found.is_err() {
+                return Result::Err(self.unknown_struct_field(id, init.name, init.span.start, init.span.end))
+            }
+            field := field_found.unwrap()
+            when self.structs[id].field_public[field] == 0 && self.structs[id].module_path != self.module {
+                return Result::Err(private_field_error(self.structs[id].name.clone(), init.name.clone(), init.span.start, init.span.end))
+            }
+            when written_field != (18446744073709551615 as u64) {
+                return Result::Err(diagnostic("R0264", span.start, span.end, String("a union literal initializes exactly one field"), String("initialize one field, or none for the zero union")))
+            }
+            field_ty := self.structs[id].field_types[field].clone()
+            value_result := self.moved_expression(init.value, field_ty.clone())
+            when value_result.is_err() {
+                refusal := value_result.unwrap_err()
+                other := self.other_type_of(init.value, field_ty.clone(), refusal.clone())
+                when other.is_some() {
+                    mismatch := field_type_error(init.name.clone(), field_ty.clone(), other.unwrap(), self.expr_span_of(init.value))
+                    when mismatch.is_some() {
+                        return Result::Err(mismatch.unwrap())
+                    }
+                }
+                return Result::Err(refusal)
+            }
+            value := value_result.unwrap()
+            when value.ty != field_ty {
+                mismatch := field_type_error(init.name.clone(), field_ty.clone(), value.ty.clone(), self.expr_span_of(init.value))
+                when mismatch.is_some() {
+                    return Result::Err(mismatch.unwrap())
+                }
+                return Result::Err(unsupported("structure field type"))
+            }
+            written_field = field
+            written_value = value
+            position += 1
+        }
+        mut tokens: Vec<String> = Vec()
+        tokens.push(String("StructValue"))
+        tokens.push(num(id))
+        tokens.push(num(self.structs[id].field_types.len()))
+        mut f: u64 = 0
+        while f < self.structs[id].field_types.len() {
+            when f != written_field {
+                tokens.push(num(f))
+                tokens.push(self.zero_value_text(self.structs[id].field_types[f].clone()))
+            }
+            f += 1
+        }
+        when written_field != (18446744073709551615 as u64) {
+            tokens.push(num(written_field))
+            tokens.push(written_value.text)
+        }
+        return Result::Ok(Lowered { text: join(tokens), ty: ty })
+    }
+
     fun struct_literal(mut self, name: String, fields: Vec<u64>, span: ast::Span, expected: String) -> Result<Lowered, String> {
         found := self.struct_id(name.clone())
         when found.is_err() && name.contains("::") {
@@ -4779,6 +4922,9 @@ extend Lowering {
         }
         when self.structs[id].name.starts_with("$") && !self.structs[id].name.starts_with("$RynStruct#") && self.structs[id].name != "$RynTuple#Unit" {
             return Result::Err(unsupported("tuple literal"))
+        }
+        when self.structs[id].is_union == 1 {
+            return self.union_literal(id, name, fields, span, ty)
         }
         mut initialized: Vec<bool> = Vec()
         mut slot: u64 = 0
@@ -9030,6 +9176,13 @@ extend Lowering {
                     hash_flag = 1
                 }
             }
+            mut union_flag: u64 = 0
+            when definition.is_union {
+                union_flag = 1
+                when definition.fields.is_empty() {
+                    self.report(diagnostic("R0261", definition.span.start, definition.span.end, String("a union needs at least one field"), String("add a field to the union")))?
+                }
+            }
             mut field_names: Vec<String> = Vec()
             mut field_types: Vec<String> = Vec()
             mut field_public: Vec<u64> = Vec()
@@ -9058,6 +9211,9 @@ extend Lowering {
                     continue
                 }
                 resolved := resolved_type.unwrap()
+                when definition.is_union && !self.union_field_ok(resolved.clone(), 0) {
+                    self.report(diagnostic("R0263", field.span.start, field.span.end, String("a union field must be a scalar or a plain structure of scalars"), String("use a scalar type, or a plain structure of scalars")))?
+                }
                 when is_slice_word(resolved.clone()) {
                     self.report(diagnostic("R0250", field.span.start, field.span.end, String("a borrowed slice cannot be stored in a structure field without lifetime annotations"), String("store an owning collection and borrow a slice when calling a function")))?
                 }
@@ -9095,7 +9251,7 @@ extend Lowering {
                     self.report(destructor_layout_error(definition.span.start, definition.span.end))?
                 }
             }
-            structs.push(StructInfo { name: definition.name, field_names: field_names, field_types: field_types, field_public: field_public, field_defaults: field_defaults, repr_c: repr, derives_clone: clone_flag, derives_hash: hash_flag, drop_name: drop_name, module_path: definition.module_path.clone(), public: definition.public, layout: layout_options(definition.derives.clone()) })
+            structs.push(StructInfo { name: definition.name, field_names: field_names, field_types: field_types, field_public: field_public, field_defaults: field_defaults, is_union: union_flag, repr_c: repr, derives_clone: clone_flag, derives_hash: hash_flag, drop_name: drop_name, module_path: definition.module_path.clone(), public: definition.public, layout: layout_options(definition.derives.clone()) })
             struct_index += 1
         }
         for cycle in struct_cycle_errors(struct_names, struct_first, struct_edge_count, edge_targets, edge_starts, edge_ends) {
@@ -11468,7 +11624,7 @@ extend Lowering {
         when !self.struct_index.contains_key(name.clone()) {
             self.struct_index.insert(name.clone(), self.structs.len())
         }
-        self.structs.push(StructInfo { name: name, field_names: field_names, field_types: field_types, field_public: flags, field_defaults: Vec(), repr_c: 0, derives_clone: 0, derives_hash: 0, drop_name: String(""), module_path: String(""), public: true, layout: 0 })
+        self.structs.push(StructInfo { name: name, field_names: field_names, field_types: field_types, field_public: flags, field_defaults: Vec(), is_union: 0, repr_c: 0, derives_clone: 0, derives_hash: 0, drop_name: String(""), module_path: String(""), public: true, layout: 0 })
         return id
     }
 
@@ -11653,7 +11809,13 @@ extend Lowering {
                 when pack != 0 && field_align > pack {
                     field_align = pack
                 }
-                size = (size + field_align - 1) / field_align * field_align + inner[0]
+                when self.structs[id.unwrap()].is_union == 1 {
+                    when inner[0] > size {
+                        size = inner[0]
+                    }
+                } else {
+                    size = (size + field_align - 1) / field_align * field_align + inner[0]
+                }
                 when field_align > align {
                     align = field_align
                 }
@@ -13221,7 +13383,7 @@ extend Lowering {
             publics.push(0)
             field_at += 1
         }
-        self.structs.push(StructInfo { name: key, field_names: field_names, field_types: field_types, field_public: publics, field_defaults: Vec(), repr_c: 0, derives_clone: 0, derives_hash: 0, drop_name: String(""), module_path: self.module.clone(), public: false, layout: layout })
+        self.structs.push(StructInfo { name: key, field_names: field_names, field_types: field_types, field_public: publics, field_defaults: Vec(), is_union: 0, repr_c: 0, derives_clone: 0, derives_hash: 0, drop_name: String(""), module_path: self.module.clone(), public: false, layout: layout })
         return self.structs.len() - 1
     }
 

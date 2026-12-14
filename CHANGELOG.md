@@ -6,6 +6,16 @@ sequence: minor releases may change language details while the compiler is pre-1
 
 ## [Unreleased]
 
+### Added
+
+- `union` declarations: fields share one storage (largest field wins), so reading a different
+  field reinterprets the bytes — for FFI structures and bit punning (`u32` <-> `f32`, halves of
+  a word). A literal initializes at most one field (or none, for the zero union); fields must be
+  scalars or plain structures of scalars (no owned or destructor types, no arrays — their cell
+  layout is not byte overlap), cannot have default values, and unions take no type parameters
+  or destructors yet. `sizeof` and `#[repr(C)]` embedding use the C layout. Diagnostics:
+  `R0261` (empty union), `R0263` (field type), `R0264` (literal field count), `R0265` (spread).
+
 ### Changed
 
 - The Linux installer (`install.sh`) makes sure the install directory ends up on `PATH`: it

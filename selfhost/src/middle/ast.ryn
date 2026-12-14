@@ -216,6 +216,7 @@ pub struct StructDef {
     pub module_path: String,
     pub display: String,
     pub span: Span,
+    pub is_union: bool,
 }
 
 pub struct UseDecl {
@@ -571,6 +572,7 @@ extend Decoder {
         module_path := self.string()?
         display := self.string()?
         span := self.span()?
+        is_union := self.boolean()?
         index := self.struct_defs.len()
         self.struct_defs.push(StructDef {
             name: name,
@@ -583,6 +585,7 @@ extend Decoder {
             module_path: module_path,
             display: display,
             span: span,
+            is_union: is_union,
         })
         return Result::Ok(index)
     }
@@ -1531,6 +1534,7 @@ extend Writer {
         self.string(definition.module_path)
         self.string(definition.display)
         self.span(definition.span)
+        self.boolean(definition.is_union)
     }
 
     fun struct_field_list(mut self, items: Vec<u64>) {

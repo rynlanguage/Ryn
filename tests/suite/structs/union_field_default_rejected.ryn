@@ -1,0 +1,4 @@
+// test: fail
+// msg: union fields cannot have default values
+union U { a: u32 = 5 }
+fun main() { echo 1 }

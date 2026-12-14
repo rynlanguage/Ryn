@@ -1,0 +1,5 @@
+// test: fail
+// code: R0261
+// msg: a union needs at least one field
+union U {}
+fun main() { echo 1 }

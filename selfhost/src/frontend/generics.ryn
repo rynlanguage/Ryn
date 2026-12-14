@@ -1020,6 +1020,7 @@ extend Tree {
         self.string()
         definition.start = self.uint()
         definition.end = self.uint()
+        self.boolean()
         definition.raw = self.text.slice(start_text, self.at)
         self.structs.push(definition)
     }
@@ -2070,6 +2071,7 @@ extend Tree {
             raw.append(enc_str(String()))
             raw.append(enc_str(String()))
             raw.append(enc_span(start, end))
+            raw.append(enc_bool(false))
             self.structs.push(StructNode {
                 name: name.clone(),
                 raw: raw,

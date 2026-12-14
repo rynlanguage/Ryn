@@ -1301,6 +1301,7 @@ extend Parser {
         out.append(enc_text(""))
         out.append(enc_str(display))
         out.append(enc_span(template.start, template.end))
+        out.append(enc_bool(false))
         return Result::Ok(out)
     }
 
@@ -1518,6 +1519,7 @@ extend Parser {
             out.append(enc_text(""))
             out.append(enc_text(""))
             out.append(enc_span(start, end))
+            out.append(enc_bool(false))
             self.tuple_type_structs.push(out)
         }
         return self.named_type(Ty::NAMED, name, start, end)
@@ -1546,6 +1548,7 @@ extend Parser {
             out.append(enc_text(""))
             out.append(enc_text(""))
             out.append(enc_span(start, end))
+            out.append(enc_bool(false))
             self.tuple_type_structs.push(out)
         }
         return self.named_type(Ty::NAMED, name, start, end)
@@ -2000,10 +2003,13 @@ extend Parser {
         }
         public := self.consume_if(lexer::Tk::PUB)
         kind := self.peek_kind()
-        when (repr_c || has_drop) && kind != lexer::Tk::STRUCT {
-            return Result::Err(self.error("`#[repr(C)]` applies only to structs"))
+        when has_drop && kind != lexer::Tk::STRUCT {
+            return Result::Err(self.error("`#[drop]` applies only to structs"))
         }
-        when has_derive && kind != lexer::Tk::STRUCT {
+        when repr_c && kind != lexer::Tk::STRUCT && kind != lexer::Tk::UNION {
+            return Result::Err(self.error("`#[repr(C)]` applies only to structs and unions"))
+        }
+        when has_derive && kind != lexer::Tk::STRUCT && kind != lexer::Tk::UNION {
             return Result::Err(derive_outside_struct(derive_start, derive_end))
         }
         when kernel_local > 0 && kind != lexer::Tk::FUN {
@@ -2018,7 +2024,15 @@ extend Parser {
             return Result::Ok(1)
         }
         when kind == lexer::Tk::STRUCT {
-            encoded := self.struct_def(public, repr_c, has_drop, drop_function, derives)?
+            encoded := self.struct_def(public, repr_c, has_drop, drop_function, derives, false)?
+            when encoded.count == 1 {
+                self.declared = encoded.code
+                return Result::Ok(2)
+            }
+            return Result::Ok(0)
+        }
+        when kind == lexer::Tk::UNION {
+            encoded := self.struct_def(public, repr_c, has_drop, drop_function, derives, true)?
             when encoded.count == 1 {
                 self.declared = encoded.code
                 return Result::Ok(2)
@@ -2906,12 +2920,18 @@ extend Parser {
 
     // Returns the encoded structure with `count == 1`, or `count == 0` after
     // storing a generic structure as a template.
-    fun struct_def(mut self, public: bool, repr_c: bool, has_drop: bool, drop_function: String, derives: Vec<String>) -> Result<Encoded, lexer::Diag> {
+    fun struct_def(mut self, public: bool, repr_c: bool, has_drop: bool, drop_function: String, derives: Vec<String>, is_union: bool) -> Result<Encoded, lexer::Diag> {
         start := self.next().start
         struct_name := self.ident("expected structure name")?
         name := self.qualified_declaration_name(struct_name.text)
         when repr_c && self.peek_kind() == lexer::Tk::LESS {
             return Result::Err(self.error("generic `#[repr(C)]` structs are not supported"))
+        }
+        when is_union && self.peek_kind() == lexer::Tk::LESS {
+            return Result::Err(self.error("unions cannot have type parameters yet"))
+        }
+        when is_union && has_drop {
+            return Result::Err(self.error("unions cannot have destructors"))
         }
         type_parameters := self.declaration_type_parameters()?
         self.expect(lexer::Tk::LBRACE, "expected `{` after structure name")?
@@ -2936,6 +2956,15 @@ extend Parser {
             }
         }
         end := (self.expect(lexer::Tk::RBRACE, "expected `}` after structure fields")?).end
+        when is_union {
+            mut fitem := first_field
+            while fitem < first_field + field_count {
+                when !self.template_fields[fitem].default_code.is_empty() {
+                    return Result::Err(self.error("union fields cannot have default values"))
+                }
+                fitem += 1
+            }
+        }
         self.forget_type_parameters(type_parameters.clone())
         when has_drop && !type_parameters.is_empty() {
             return Result::Err(self.error("generic structures cannot yet define custom destructors"))
@@ -3001,6 +3030,7 @@ extend Parser {
         out.append(enc_text(""))
         out.append(enc_text(""))
         out.append(enc_span(start, end))
+        out.append(enc_bool(is_union))
         return Result::Ok(Encoded { code: out, count: 1 })
     }
 

@@ -1,0 +1,5 @@
+// test: fail
+// code: R0264
+// msg: a union literal initializes exactly one field
+union U { a: u32, b: u32 }
+fun main() { echo U { a: 1, b: 2 }.a }

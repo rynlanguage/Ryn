@@ -1204,6 +1204,10 @@ extend Comptime {
             return Result::Err(ct_not_constant(what, span))
         }
         definition := self.program.struct_defs[found.unwrap()]
+        when definition.is_union {
+            // A union literal reinterprets bytes; the constant evaluator works on typed values, not bytes.
+            return Result::Err(ct_error("R0464", String("union literals are not constant"), span))
+        }
         mut names: Vec<String> = Vec()
         mut items: Vec<u64> = Vec()
         for field in definition.fields.clone() {
@@ -3448,7 +3452,7 @@ extend Comptime {
         mut generated: Vec<u64> = Vec()
         for structure in self.program.structs.clone() {
             definition := self.program.struct_defs[structure]
-            when ct_has_name(definition.derives.clone(), String("Default")) {
+            when ct_has_name(definition.derives.clone(), String("Default")) && !definition.is_union {
                 mut name := definition.name.clone()
                 name.append("::default")
                 mut exists := false

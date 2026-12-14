@@ -1,0 +1,51 @@
+// test: run
+// out: 1
+// out: 1069547520
+// out: 513
+// out: 513
+// out: 67354351
+// out: 0
+// out: 4
+// out: 12
+// out: 7
+// out: 42
+// out: 9
+// exit: 0
+// A union's fields share one storage: writing one field and reading another reinterprets the bytes
+// (here u32 <-> f32, and the two u16 views of the same word). The size is the largest field, and a
+// union embeds in a `#[repr(C)]` structure at its natural alignment.
+union Bits {
+    i: u32,
+    f: f32,
+    lo: u16,
+    hi: u16,
+}
+extend Bits {
+    pub fun from_u32(v: u32) -> Bits => Bits { i: v }
+    pub fun from_f32(v: f32) -> Bits => Bits { f: v }
+    pub fun as_u32(self) -> u32 => self.i
+    pub fun as_f32(self) -> f32 => self.f
+}
+#[repr(C)]
+struct Packet {
+    tag: u8,
+    payload: Bits,
+    tail: u16,
+}
+fun main() {
+    echo Bits::from_u32(1065353216).as_f32()
+    echo Bits::from_f32(1.5).as_u32()
+    mut c := Bits { i: 0x04030201 }
+    echo c.lo
+    echo c.hi
+    c.lo = 0xBEEF
+    echo c.i
+    z := Bits {}
+    echo z.i
+    echo sizeof(Bits)
+    echo sizeof(Packet)
+    p := Packet { tag: 7, payload: Bits { i: 42 }, tail: 9 }
+    echo p.tag
+    echo p.payload.i
+    echo p.tail
+}

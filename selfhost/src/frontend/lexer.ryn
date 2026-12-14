@@ -37,6 +37,7 @@ extend Tk {
     pub const EXTEND: u32 = 22
     pub const SHAPE: u32 = 23
     pub const CONST: u32 = 24
+    pub const UNION: u32 = 25
     pub const IDENT: u32 = 30
     pub const STRING: u32 = 31
     pub const CHARACTER: u32 = 32
@@ -1199,6 +1200,7 @@ pub fun keyword_kind(word: String) -> u32 {
     when word == "extend" { return Tk::EXTEND }
     when word == "shape" { return Tk::SHAPE }
     when word == "const" { return Tk::CONST }
+    when word == "union" { return Tk::UNION }
     when word == "choose" { return Tk::CHOOSE }
     return Tk::IDENT
 }
