@@ -272,7 +272,8 @@ Run time, same machine and method as the table above (medians of 5 runs; `rustc 
 them one `cmov` that writes the register), and the hash map is on the level of `g++` and 15 % behind `rustc`. `fib` and the sieve did
 not move in that pass: `fib` was bound by the call and the frame (`push rbp`, the save of `r12`, the `leave`), which a frame-pointer-free
 convention would change, and the sieve was bound by memory (20 000 000 cells of 8 bytes, 160 MB, against 20 MB in C++); the instruction
-count of its loops fell, the time did not. Since then a self-call is inlined for one level (`fib` 0.51 s to 0.40 s) and scalar vector
+count of its loops fell, the time did not. Since then a self-call is inlined two levels deep, with one-cell inlined parameters kept
+in callee-saved registers for the body (`fib` 0.51 s to about 0.40 s), and scalar vector
 elements are packed at their own width, which took the sieve from 0.42 s to 0.19 s on the development machine (C++ 0.12 s).
 
 Checked: 702 of 702 tests of `tests/suite/` with the compiler built by the committed seed and with its own stage2, also with
@@ -285,7 +286,7 @@ and `String` keys against a model made of two vectors and compares them after ev
 
 Not done: stack allocation of non-escaping heap values, a register allocator for temporaries, hoisting the header and data
 pointer of a vector out of a loop, a
-frame without `rbp`, shrink-wrapping (saving `r12` only on the path that needs it), and recursion unrolling past one level.
+frame without `rbp`, shrink-wrapping (saving `r12` only on the path that needs it), and recursion unrolling past two levels.
 
 ### Not integrated
 

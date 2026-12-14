@@ -4,6 +4,17 @@ All notable changes to Ryn are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses a `0.x` version
 sequence: minor releases may change language details while the compiler is pre-1.0.
 
+## [Unreleased]
+
+### Changed
+
+- Performance: the inliner now expands calls two levels deep (the depth guard is a counter,
+  not a flag), and a one-cell inlined parameter keeps its value in a callee-saved register
+  for the body (saved before the arguments, written back to its cell at the end), so its
+  reads need no load. `fib(40)` drops from 0.51 s to about 0.40 s on the development
+  machine (was 0.51 s before self-inlining; the register parameters alone take roughly
+  half of the remaining gain).
+
 ## [0.1.24] — 2026-12-14 — escaping closures and packed scalar vectors
 
 ### Added

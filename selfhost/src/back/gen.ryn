@@ -442,8 +442,10 @@ pub struct Gen {
     // body counted so far.
     in_function: bool,
     inline_active: bool,
+    inline_depth: u64,
     inline_slots: Vec<u64>,
     inline_cells: Vec<u64>,
+    inline_regs: Vec<u64>,
     inline_nodes: u64,
     // The most nodes an inlined body may have, whether the body being checked may read locals other than parameters, and the
     // labels that the `return`s of the inlined bodies of statements jump to (the innermost last).
@@ -849,8 +851,10 @@ fun build_listing(input: ir::IrProgram, executable: bool, libc: bool, windows: b
         literal_indices: Map<String, u64>(),
         in_function: false,
         inline_active: false,
+        inline_depth: 0,
         inline_slots: Vec(),
         inline_cells: Vec(),
+        inline_regs: Vec(),
         inline_nodes: 0,
         inline_limit: 48,
         inline_locals: false,
@@ -2226,6 +2230,21 @@ extend Gen {
         return self.const_value(self.def_init[slot] - 1).is_some()
     }
 
+    // The inline register that holds frame `cell` of an inlined body (an inline parameter kept in a register), or 0.
+    fun reg_of_cell(self, cell: u64) -> u64 {
+        when self.inline_active {
+            mut at: u64 = self.inline_slots.len()
+            while at > 0 {
+                at -= 1
+                when self.inline_cells[at] == cell {
+                    return self.inline_regs[at]
+                }
+            }
+            return 0
+        }
+        return self.reg_of(cell)
+    }
+
     // The register that holds local `slot`, or 0.
     fun reg_of(self, slot: u64) -> u64 {
         when slot < self.slot_reg.len() && self.in_function && !self.inline_active {
@@ -2267,7 +2286,7 @@ extend Gen {
 
     // Reads the 8 bytes of cell `slot` into `dst`: from its register when it has one.
     fun load_slot(mut self, asm: &mut x64::Asm, dst: u64, slot: u64) {
-        register := self.reg_of(slot)
+        register := self.reg_of_cell(slot)
         when register != 0 {
             asm.mov_rr(dst, register)
         } else {
@@ -2290,8 +2309,8 @@ extend Gen {
 
     // Writes rax to the 8 bytes of cell `slot`, and to its register.
     fun store_slot(mut self, asm: &mut x64::Asm, slot: u64) {
-        self.write_cell(asm, 8, x64::Reg::RAX, slot, self.reg_of(slot))
-        register := self.reg_of(slot)
+        self.write_cell(asm, 8, x64::Reg::RAX, slot, self.reg_of_cell(slot))
+        register := self.reg_of_cell(slot)
         when register != 0 {
             asm.mov_rr(register, x64::Reg::RAX)
         }
@@ -5989,8 +6008,8 @@ extend Gen {
 
     // Sets the flags of the 8 bytes of cell `a` against those of cell `b`, from registers when they have them.
     fun compare_slots(mut self, asm: &mut x64::Asm, a: u64, b: u64) {
-        first := self.reg_of(a)
-        second := self.reg_of(b)
+        first := self.reg_of_cell(a)
+        second := self.reg_of_cell(b)
         when first != 0 && second != 0 {
             asm.alu_rr(57, first, second)
             return
@@ -6457,7 +6476,7 @@ extend Gen {
         return choose target {
             ir::CallTarget::SystemOp(op) => op.starts_with("Math"),
             // A call of the function being checked is inlinable for one level: generation
-            // is depth-guarded by `inline_active`, so the checker does not recurse.
+            // is depth-guarded by `inline_depth`, so the checker does not recurse.
             ir::CallTarget::Func(id) => id == function || self.inline_target_function(id, arguments.len()),
             _ => false,
         }
@@ -6470,31 +6489,98 @@ extend Gen {
         return self.inline_callee(id, count)
     }
 
+    // A callee-saved register free for an inlined parameter: holding it are none of the enclosing function's register
+    // locals, none of an enclosing inlined body's register parameters, and none of this call's parameters already
+    // placed. The pool is the register locals' pool (r12 to r15, then rbx); 0 when it is exhausted.
+    fun inline_param_reg(self, taken: Vec<u64>) -> u64 {
+        when self.no_opt {
+            return 0
+        }
+        mut candidate_at: u64 = 0
+        while candidate_at < 5 {
+            mut register: u64 = 12 + candidate_at
+            when candidate_at == 4 {
+                register = x64::Reg::RBX
+            }
+            mut free: bool = true
+            for held in self.slot_reg.clone() {
+                when held == register {
+                    free = false
+                }
+            }
+            for held in self.inline_regs.clone() {
+                when held == register {
+                    free = false
+                }
+            }
+            for held in taken.clone() {
+                when held == register {
+                    free = false
+                }
+            }
+            when free {
+                return register
+            }
+            candidate_at += 1
+        }
+        return 0
+    }
+
+    // The registers for the parameters of an inlined call, one per argument: a one-cell parameter takes a free
+    // register from `inline_param_reg`, every other parameter stays in its cell (0).
+    fun inline_param_regs(mut self, id: u64, count: u64) -> Vec<u64> {
+        mut regs: Vec<u64> = Vec()
+        mut pick: u64 = 0
+        while pick < count {
+            mut reg: u64 = 0
+            when self.cells_of(self.program.functions[id].parameters[pick * 2 + 1]) == 1 {
+                reg = self.inline_param_reg(regs.clone())
+            }
+            regs.push(reg)
+            pick += 1
+        }
+        return regs
+    }
+
     // Generates a call of an inlined function: each argument is evaluated in order into a scratch cell of the frame, and the
-    // body is generated with its parameters read from those cells. Nothing is pushed or called, so the result is in rax, as
-    // after a call. A repr(C) local whose address was given out is synchronised around the body, as around a call.
+    // body is generated with its parameters read from those cells (a one-cell parameter may instead keep its value in a
+    // callee-saved register for the body, saved before the arguments and restored after). Nothing is called, so the result
+    // is in rax, as after a call. A repr(C) local whose address was given out is synchronised around the body, as around a call.
     fun call_inline(mut self, asm: &mut x64::Asm, id: u64, arguments: Vec<u64>) -> bool {
         definition := self.program.functions[id]
         value := self.return_expression(definition.statements[0]).unwrap()
+        regs := self.inline_param_regs(id, arguments.len())
+        for reg in regs.clone() {
+            when reg != 0 {
+                asm.push(reg)
+            }
+        }
         mut cells: Vec<u64> = Vec()
+        mut position: u64 = 0
         for argument in arguments.clone() {
             cell := self.scratch(1)
             when !self.expr(asm, argument) {
                 return false
             }
             asm.store(8, x64::Reg::RAX, x64::Reg::RBP, slot_disp(cell))
+            when regs[position] != 0 {
+                asm.mov_rr(regs[position], x64::Reg::RAX)
+            }
             cells.push(cell)
+            position += 1
         }
         // The parameters go on the mapping, above those of an enclosing inlined body, which the body does not read.
         mapped := self.inline_slots.len()
-        mut position: u64 = 0
+        position = 0
         while position < cells.len() {
             self.inline_slots.push(definition.parameters[position * 2])
             self.inline_cells.push(cells[position])
+            self.inline_regs.push(regs[position])
             position += 1
         }
         was_active := self.inline_active
         self.inline_active = true
+        self.inline_depth += 1
         when self.shadow_slots.len() > 0 {
             self.sync_shadows(asm, false)
         }
@@ -6506,10 +6592,27 @@ extend Gen {
             self.sync_shadows(asm, true)
             asm.pop(x64::Reg::RAX)
         }
+        // The register parameters go back to their cells, then the registers are restored in reverse order.
+        mut leave_at: u64 = 0
+        while leave_at < regs.len() {
+            when regs[leave_at] != 0 {
+                asm.store(8, regs[leave_at], x64::Reg::RBP, slot_disp(cells[leave_at]))
+            }
+            leave_at += 1
+        }
+        mut back: u64 = regs.len()
+        while back > 0 {
+            back -= 1
+            when regs[back] != 0 {
+                asm.pop(regs[back])
+            }
+        }
         self.inline_active = was_active
+        self.inline_depth -= 1
         while self.inline_slots.len() > mapped {
             self.inline_slots.pop()
             self.inline_cells.pop()
+            self.inline_regs.pop()
         }
         return true
     }
@@ -6519,24 +6622,37 @@ extend Gen {
     // the result in rax.
     fun call_inline_statements(mut self, asm: &mut x64::Asm, id: u64, arguments: Vec<u64>) -> bool {
         definition := self.program.functions[id]
+        regs := self.inline_param_regs(id, arguments.len())
+        for reg in regs.clone() {
+            when reg != 0 {
+                asm.push(reg)
+            }
+        }
         mut cells: Vec<u64> = Vec()
+        mut arg_at: u64 = 0
         for argument in arguments.clone() {
             cell := self.scratch(1)
             when !self.expr(asm, argument) {
                 return false
             }
             asm.store(8, x64::Reg::RAX, x64::Reg::RBP, slot_disp(cell))
+            when regs[arg_at] != 0 {
+                asm.mov_rr(regs[arg_at], x64::Reg::RAX)
+            }
             cells.push(cell)
+            arg_at += 1
         }
         mapped := self.inline_slots.len()
         mut slot: u64 = 0
         while slot < definition.local_types.len() {
             mut cell: u64 = 0
+            mut reg: u64 = 0
             mut found: bool = false
             mut position: u64 = 0
             while position < cells.len() {
                 when definition.parameters[position * 2] == slot {
                     cell = cells[position]
+                    reg = regs[position]
                     found = true
                 }
                 position += 1
@@ -6546,10 +6662,12 @@ extend Gen {
             }
             self.inline_slots.push(slot)
             self.inline_cells.push(cell)
+            self.inline_regs.push(reg)
             slot += 1
         }
         was_active := self.inline_active
         self.inline_active = true
+        self.inline_depth += 1
         exit := asm.new_label()
         self.inline_exits.push(exit)
         when self.shadow_slots.len() > 0 {
@@ -6565,10 +6683,27 @@ extend Gen {
             self.sync_shadows(asm, true)
             asm.pop(x64::Reg::RAX)
         }
+        // The register parameters go back to their cells, then the registers are restored in reverse order.
+        mut leave_at: u64 = 0
+        while leave_at < regs.len() {
+            when regs[leave_at] != 0 {
+                asm.store(8, regs[leave_at], x64::Reg::RBP, slot_disp(cells[leave_at]))
+            }
+            leave_at += 1
+        }
+        mut back: u64 = regs.len()
+        while back > 0 {
+            back -= 1
+            when regs[back] != 0 {
+                asm.pop(regs[back])
+            }
+        }
         self.inline_active = was_active
+        self.inline_depth -= 1
         while self.inline_slots.len() > mapped {
             self.inline_slots.pop()
             self.inline_cells.pop()
+            self.inline_regs.pop()
         }
         return true
     }
@@ -6735,7 +6870,7 @@ extend Gen {
 
     fun call(mut self, asm: &mut x64::Asm, id: u64, arguments: Vec<u64>) -> bool {
         // A leaf function is inlined: its body is generated here, so the function itself is not generated for this call.
-        when self.in_function && !self.inline_active {
+        when self.in_function && self.inline_depth < 2 {
             kind := self.inline_kind(id, arguments.len())
             when kind == 1 {
                 return self.call_inline(asm, id, arguments)
@@ -16055,7 +16190,7 @@ extend Gen {
             asm.load(8, false, x64::Reg::RAX, x64::Reg::RBP, slot_disp(cell_slot.unwrap()))
             return true
         }
-        register := self.reg_of(cell_slot.unwrap())
+        register := self.reg_of_cell(cell_slot.unwrap())
         when register != 0 {
             asm.mov_rr(x64::Reg::RAX, register)
             return true
@@ -16159,7 +16294,7 @@ extend Gen {
             return self.fail("a value of this type")
         }
         // `x = x op y` of a 64-bit local in a register is one instruction on the register.
-        register := self.reg_of(base)
+        register := self.reg_of_cell(base)
         when register != 0 && self.update_in_place(asm, value, base, ty, register) {
             return true
         }
@@ -17280,7 +17415,7 @@ extend Gen {
             _ => 0,
         }
         self.note_expression(index)
-        register := self.reg_of(self.frame_slot(slot).unwrap())
+        register := self.reg_of_cell(self.frame_slot(slot).unwrap())
         when register != 0 {
             asm.mov_rr(reg, register)
             return
